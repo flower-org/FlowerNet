@@ -130,12 +130,11 @@ for the current boot only).
 
 ## Useful commands for debian
 
-`apt install dnsutils git`
+`sudo apt install dnsutils mousepad wipe git`
 
-`apt remove *gstreamer* avahi* cups* *office* *cron* *wpa* *modem* *speech* *speak* *task* *sane-airscan*`
+`sudo apt remove *gstreamer* avahi* cups* *office* *cron* *wpa* *modem* *speech* *speak* *task* *sane-airscan*`
 
-NetworkManager depends on those:
-`apt remove *wpa* *modem*`
+`ip route show table all`
 
 `apt autoremove`
 
@@ -146,3 +145,5 @@ NetworkManager depends on those:
 
 
 `sudo nmcli con mod "Wired connection 1" ipv4.ignore-auto-dns yes ipv6.ignore-auto-dns yes`
+NetworkManager depends on those:
+`apt remove *wpa* *modem*`

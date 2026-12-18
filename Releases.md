@@ -1,4 +1,36 @@
 ```
+Dec 17, 2026
+9568
+PacketUI-install-doc.zip
+SHA2-256(PacketUI-install-doc.zip)= 2c54cfbdeaf02875e06b16145eb84ff9915b5a4be95525a05ed2b57c188319a9
+42091456
+PacketUi-1.5.7-amd64-all.jar
+SHA2-256(PacketUi/build/libs/PacketUi-1.5.7-amd64-all.jar)= 17128eb2226a556261c9bba2990662651b21de1dc77e5fad67df96b3702e9859
+72351793
+PacketUi-1.5.7-portable-linux.zip
+SHA2-256(PacketUi-1.5.7-portable-linux.zip)= bdd4421e40e7cb7b112f3b5465f60812be577a63dee132f95536e176858b3a39
+68686416
+PacketUi-1.5.7-portable-windows.zip
+26907459D44F5076F00A697DB5AC5B856FFB74A368F5CD173D05006E1DBFBEE7
+67841861
+PacketUi-1.5.7-portable-macos.zip
+7079fc4b24226676c4b2befef2daf89d17d3b20653f7e8b5004cf9a4ba9141b0  PacketUi-1.5.7-portable-macos.zip
+42016611
+SocksUi-1.5.7-amd64-all.jar
+SHA2-256(SocksUi/build/libs/SocksUi-1.5.7-amd64-all.jar)= e9ad1e33fa03c926a852bc2eb2f59c0bebea742f85fc367fd08f8140fed48574
+72282942
+SocksUi-1.5.7-portable-linux.zip
+SHA2-256(SocksUi-1.5.7-portable-linux.zip)= aab06f25e079c79c11c6780fa0941cd1db3c95eb096c2966caece8d140b59e0a
+68616331
+SocksUi-1.5.7-portable-windows.zip
+0B973D291BC3223249CF68E15D7B791DB7FB6F342A298F4A20D4C5321D4C155F
+67772895
+SocksUi-1.5.7-portable-macos.zip
+c289f43561dc3af491db2bfd75b14cf8df22a10617e57f976f545798816d2366  SocksUi-1.5.7-portable-macos.zip
+```
+
+
+```
 Nov 24, 2026
 9512
 PacketUI-install-doc.zip

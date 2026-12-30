@@ -11,6 +11,7 @@ import com.flower.net.ruler.interfaces.ConnectionsTextSetter;
 import com.flower.net.ruler.interfaces.DeniedHostsListener;
 import com.flower.net.utils.IpAddressUtil;
 import javafx.animation.PauseTransition;
+import javafx.application.Platform;
 import javafx.collections.ListChangeListener;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
@@ -45,6 +46,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.prefs.Preferences;
@@ -120,6 +122,11 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
 
     /** Debounces persisting rule lists to preferences; runs on the UI thread, no extra threads */
     final PauseTransition persistDelay = new PauseTransition(Duration.seconds(1));
+    /** Changes keep restarting the debounce; under a steady stream (e.g. auto-add) they are saved at least this often */
+    static final long MAX_PERSIST_DELAY_NANOS = TimeUnit.SECONDS.toNanos(10);
+    /** Whether changes are waiting to be persisted, and since when (System.nanoTime); UI thread only */
+    boolean persistPending;
+    long persistPendingSinceNanos;
     static final Pattern UNTITLED_NUMBER = Pattern.compile(Pattern.quote(UNTITLED_LIST_NAME) + "(\\d+)");
 
     public void setStage(Stage stage) {
@@ -293,7 +300,8 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
     // ------------ Persistence across restarts ------------
 
     void restoreRuleLists() {
-        for (RuleListForm ruleList : RuleListsPreferences.load(RuleListsPreferences.node(preferences))) {
+        List<String> problems = new ArrayList<>();
+        for (RuleListForm ruleList : RuleListsPreferences.load(RuleListsPreferences.node(preferences), problems)) {
             addRuleList(ruleList);
             Matcher matcher = UNTITLED_NUMBER.matcher(ruleList.getListName());
             if (ruleList.getFile() == null && matcher.matches()) {
@@ -305,15 +313,33 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
             }
         }
         checkNotNull(ruleListsTabPane).getSelectionModel().selectFirst();
+        if (!problems.isEmpty()) {
+            // After the main window is up; not waited for, so startup carries on
+            Platform.runLater(() -> {
+                Alert alert = new Alert(Alert.AlertType.WARNING, String.join("\n\n", problems), ButtonType.OK);
+                alert.setHeaderText("Some saved rule lists couldn't be read");
+                alert.show();
+            });
+        }
     }
 
     void schedulePersistRuleLists() {
-        persistDelay.playFromStart();
+        long now = System.nanoTime();
+        if (!persistPending) {
+            persistPending = true;
+            persistPendingSinceNanos = now;
+        }
+        if (now - persistPendingSinceNanos >= MAX_PERSIST_DELAY_NANOS) {
+            List<String> unused = persistRuleLists();
+        } else {
+            persistDelay.playFromStart();
+        }
     }
 
     /** @return errors for anything that couldn't be persisted; also logged */
     List<String> persistRuleLists() {
         persistDelay.stop();
+        persistPending = false;
         return RuleListsPreferences.save(RuleListsPreferences.node(preferences), ruleLists);
     }
 

@@ -575,6 +575,14 @@ public final class BenchmarkRun {
                 int rules = fx(() -> BenchmarkAccess.targetListAddressRules(form), 30_000) - rulesBefore;
                 accuracy.put("autoAddedRules", rules);
                 check(failures, "auto-added rules", distinct, rules);
+                // Rules must survive a restart: saved to preferences and read back
+                BenchmarkAccess.Persisted persisted = fx(() -> BenchmarkAccess.persistAndReload(form), 60_000);
+                accuracy.put("persistErrors", persisted.errors());
+                accuracy.put("persistedRules", persisted.reloadedRules());
+                if (!persisted.errors().isEmpty()) {
+                    failures.add("saving rule lists failed: " + persisted.errors());
+                }
+                check(failures, "rules read back from preferences", persisted.savedRules(), persisted.reloadedRules());
             }
 
             accuracy.put("failures", failures);

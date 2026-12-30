@@ -141,6 +141,25 @@ public final class BenchmarkAccess {
         return outOfOrder;
     }
 
+    /** What saving the rule lists and reading them back gave. */
+    public record Persisted(List<String> errors, int savedRules, int reloadedRules) { }
+
+    /**
+     * Saves the rule lists as the application does, reads them back from the same preferences node, and counts the
+     * address rules of the auto-add target list in both.
+     */
+    public static Persisted persistAndReload(TrafficControlForm form) {
+        RuleListForm target = checkNotNull(form.selectedRuleList, "no rule list selected");
+        List<String> errors = form.persistRuleLists();
+        int reloaded = -1;
+        for (RuleListForm list : RuleListsPreferences.load(RuleListsPreferences.node(form.preferences))) {
+            if (list.getListName().equals(target.getListName())) {
+                reloaded = list.getRules().addressRecords().size();
+            }
+        }
+        return new Persisted(errors, target.getRules().addressRecords().size(), reloaded);
+    }
+
     /** Address rules in the selected (auto-add target) list. */
     public static int targetListAddressRules(TrafficControlForm form) {
         RuleListForm target = checkNotNull(form.selectedRuleList, "no rule list selected");

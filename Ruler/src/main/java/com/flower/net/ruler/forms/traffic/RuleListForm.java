@@ -2,6 +2,7 @@ package com.flower.net.ruler.forms.traffic;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import org.yaml.snakeyaml.LoaderOptions;
 import com.fasterxml.jackson.datatype.guava.GuavaModule;
 import com.flower.fxutils.JavaFxUtils;
 import com.flower.fxutils.Refreshable;
@@ -13,7 +14,6 @@ import com.flower.net.conntrack.allowdenylist.ImmutableAddressRecord;
 import com.flower.net.conntrack.allowdenylist.ImmutableHostRecord;
 import com.flower.net.conntrack.allowdenylist.ImmutablePortRecord;
 import com.google.common.collect.Streams;
-import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.StringBinding;
 import javafx.beans.property.BooleanProperty;
@@ -59,8 +59,20 @@ public class RuleListForm extends AnchorPane implements Refreshable {
     final static Logger LOGGER = LoggerFactory.getLogger(RuleListForm.class);
 
 
-    static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory())
+    /**
+     * Reads and writes rule lists, in files and in preferences. SnakeYAML refuses documents over 3 MiB by default
+     * (about 30,000 rules); rule lists are the user's own local data, so they may be as large as memory allows.
+     */
+    static final ObjectMapper YAML_MAPPER = new ObjectMapper(YAMLFactory.builder()
+            .loaderOptions(unlimitedDocumentSize())
+            .build())
             .registerModule(new GuavaModule());
+
+    static LoaderOptions unlimitedDocumentSize() {
+        LoaderOptions loaderOptions = new LoaderOptions();
+        loaderOptions.setCodePointLimit(Integer.MAX_VALUE);
+        return loaderOptions;
+    }
 
     @Nullable Stage stage;
 
@@ -76,10 +88,22 @@ public class RuleListForm extends AnchorPane implements Refreshable {
     volatile boolean isActive = true;
 
     @Nullable RulesChangedListener rulesChangedListener;
+    /**
+     * Brings the UI up to date with auto-added rules: dirty state, the parent (re-evaluation, persisting) and the
+     * table. Reads the rules when it runs, so one run covers every rule added before it.
+     */
+    final UiThrottle autoAddedRulesUpdate = new UiThrottle(() -> {
+        rulesChanged();
+        refreshContent();
+    });
 
     final StringProperty listName;
     /** Preferences key holding this untitled list across restarts, owned by {@link RuleListsPreferences}; null if not stored yet */
     @Nullable String preferencesKey;
+    /** For a list recovered from rules that couldn't be read before: where they are kept until this list is saved */
+    @Nullable String recoveredFrom;
+    /** The kept keys this list's rules were read from; only these are removed when it is saved */
+    Set<String> recoveredKeys = Set.of();
     /** File this list was last saved to / loaded from; null if never */
     final ObjectProperty<File> file = new SimpleObjectProperty<>(null);
     /** True when the list content differs from what was last saved to / loaded from a file */
@@ -252,7 +276,12 @@ public class RuleListForm extends AnchorPane implements Refreshable {
         return dirty;
     }
 
+    /**
+     * Up to date even if a change's UI update is still pending (auto-added rules update the UI at most once per
+     * UiThrottle interval), so unsaved-changes prompts never miss a change. UI thread only.
+     */
     public boolean isDirty() {
+        updateDirty();
         return dirty.get();
     }
 
@@ -461,10 +490,8 @@ public class RuleListForm extends AnchorPane implements Refreshable {
         if (oldRule != null) {
             return false;
         }
-        Platform.runLater(() -> {
-            rulesChanged();
-            refreshContent();
-        });
+        // The rule already counts for decisions; the UI catches up at most once per UiThrottle interval
+        autoAddedRulesUpdate.request();
         return true;
     }
 

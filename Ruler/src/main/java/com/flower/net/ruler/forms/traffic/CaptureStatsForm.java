@@ -1,7 +1,6 @@
 package com.flower.net.ruler.forms.traffic;
 
 import com.flower.net.conntrack.ConnectionFilter;
-import javafx.beans.Observable;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.SortedList;
@@ -20,6 +19,7 @@ import javafx.scene.layout.AnchorPane;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,9 +40,10 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
     @Nullable @FXML CheckBox captureRequestsCheckBox;
     @Nullable @FXML TableView<CaptureStatsEntry> capturedRequestsTable;
     @Nullable @FXML TableColumn<CaptureStatsEntry, Number> lastAccessColumn;
-    /** Unsorted entries; the extractor makes a sorted table re-sort when counts or access times change */
-    final ObservableList<CaptureStatsEntry> capturedRequests =
-            FXCollections.observableArrayList(entry -> new Observable[] { entry.countProperty(), entry.lastAccessProperty() });
+    /** Entries in creation order. Changes to an entry's values don't move it in the table: see resort() */
+    final ObservableList<CaptureStatsEntry> capturedRequests = FXCollections.observableArrayList();
+    /** The table's view of the entries, in the sort order the user picked */
+    final SortedList<CaptureStatsEntry> sortedEntries = new SortedList<>(capturedRequests);
     final Map<EntryKey, CaptureStatsEntry> entriesByKey = new HashMap<>();
     /** Requests from connection threads waiting for the UI thread */
     final UiBatcher<CapturedRequest> pendingCaptures = new UiBatcher<>(this::addCaptures);
@@ -71,9 +72,12 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
         }
 
         TableView<CaptureStatsEntry> table = checkNotNull(capturedRequestsTable);
-        SortedList<CaptureStatsEntry> sortedEntries = new SortedList<>(capturedRequests);
-        sortedEntries.comparatorProperty().bind(table.comparatorProperty());
         table.setItems(sortedEntries);
+        // Replaces the default policy, which only accepts a SortedList bound to the table's comparator
+        table.setSortPolicy(sortedTable -> {
+            resort();
+            return true;
+        });
         AccessRowStyle.installObservable(table, CaptureStatsEntry::accessProperty);
         // Most recently accessed first (sortType is DESCENDING in FXML)
         table.getSortOrder().add(checkNotNull(lastAccessColumn));
@@ -193,7 +197,34 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
                 matched.add(capturedRequest);
             }
         }
-        CaptureStatsBatch.apply(matched, capturedRequests, entriesByKey, getMaxRequests());
+        if (CaptureStatsBatch.apply(matched, capturedRequests, entriesByKey, getMaxRequests())) {
+            resort();
+        }
+    }
+
+    /**
+     * Sorts the table again by the columns the user picked; selection follows the selected entry. UI thread only.
+     * Entries are re-sorted once per batch, not on every change to their values: with a bound comparator and an
+     * extractor, the SortedList re-sorted the whole list for each changed entry.
+     */
+    void resort() {
+        Comparator<CaptureStatsEntry> comparator = checkNotNull(capturedRequestsTable).getComparator();
+        // A new comparator instance, even for the same columns, is what makes the SortedList sort again
+        sortedEntries.setComparator(comparator == null ? null : new Resort<>(comparator));
+    }
+
+    /** A distinct instance per sort request; compares as the table's comparator does */
+    static final class Resort<T> implements Comparator<T> {
+        final Comparator<T> comparator;
+
+        Resort(Comparator<T> comparator) {
+            this.comparator = comparator;
+        }
+
+        @Override
+        public int compare(T a, T b) {
+            return comparator.compare(a, b);
+        }
     }
 
     /** Falls back to the default if the field is empty or out of int range (it only accepts digits) */
@@ -216,6 +247,8 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
             entry.reevaluate(evaluator.evaluate(entry.getHost(), entry.getPort(), entry.getLastDirection()));
         }
         removeFilteredOutEntries();
+        // The filter result column may be the sort column
+        resort();
     }
 
     /** Removes entries whose current result no longer passes the capture filter */

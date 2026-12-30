@@ -165,9 +165,9 @@ public class RawCaptureForm extends AnchorPane implements CaptureForm {
         List<CapturedRequest> kept = matched.size() > maxRequests
                 ? matched.subList(matched.size() - maxRequests, matched.size())
                 : matched;
+        // The table follows list changes by itself; refresh() would rebuild every visible cell on each batch
         capturedRequests.addAll(kept);
         trimToMaxRequests();
-        checkNotNull(capturedRequestsTable).refresh();
     }
 
     /** Falls back to the default if the field is empty or out of int range (it only accepts digits) */

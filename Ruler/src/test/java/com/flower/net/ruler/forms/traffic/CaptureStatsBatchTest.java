@@ -19,6 +19,7 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CaptureStatsBatchTest {
@@ -135,6 +136,7 @@ class CaptureStatsBatchTest {
 
     @Test
     void sortedTableSeesOneChangePerEntryPerBatch() {
+        // With the extractor the form used before, to count the updates a sorted view would have re-sorted on
         ObservableList<CaptureStatsEntry> entries = FXCollections.observableArrayList(
                 entry -> new Observable[] { entry.countProperty(), entry.lastAccessProperty() });
         Map<EntryKey, CaptureStatsEntry> entriesByKey = new HashMap<>();
@@ -142,7 +144,8 @@ class CaptureStatsBatchTest {
         for (int i = 0; i < 10; i++) {
             warmUp.add(request("h" + i, 443, 1, Access.ALLOW, false, TrafficDirection.OUT, 1));
         }
-        CaptureStatsBatch.apply(warmUp, entries, entriesByKey, 50);
+        // Only new entries: a sorted view places them itself
+        assertFalse(CaptureStatsBatch.apply(warmUp, entries, entriesByKey, 50));
 
         AtomicInteger updates = new AtomicInteger();
         AtomicInteger structural = new AtomicInteger();
@@ -160,7 +163,7 @@ class CaptureStatsBatchTest {
         for (int i = 0; i < 10_000; i++) {
             batch.add(request("h" + i % 10, 443, 2 + i, Access.ALLOW, false, TrafficDirection.OUT, 1));
         }
-        CaptureStatsBatch.apply(batch, entries, entriesByKey, 50);
+        assertTrue(CaptureStatsBatch.apply(batch, entries, entriesByKey, 50));
 
         assertEquals(0, structural.get());
         // Count and last access per entry, instead of two per request

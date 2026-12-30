@@ -9,16 +9,25 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class UiBatcherTest {
+    /** Throttles without pacing, so each test controls when UI tasks run */
+    static Function<Runnable, UiThrottle> immediate(Consumer<Runnable> uiExecutor) {
+        return task -> new UiThrottle(task, uiExecutor, (runnable, delayNanos) -> {
+            throw new AssertionError("no delay expected with a zero interval");
+        }, System::nanoTime, 0);
+    }
+
     @Test
     void oneQueuedTaskCarriesAllPendingItemsInOrder() {
         List<Runnable> tasks = new ArrayList<>();
         List<List<Integer>> batches = new ArrayList<>();
-        UiBatcher<Integer> batcher = new UiBatcher<>(tasks::add, batches::add);
+        UiBatcher<Integer> batcher = new UiBatcher<>(batches::add, immediate(tasks::add));
 
         for (int i = 0; i < 1000; i++) {
             batcher.add(i);
@@ -42,12 +51,12 @@ class UiBatcherTest {
         List<Runnable> tasks = new ArrayList<>();
         List<List<Integer>> batches = new ArrayList<>();
         AtomicReference<UiBatcher<Integer>> holder = new AtomicReference<>();
-        holder.set(new UiBatcher<>(tasks::add, batch -> {
+        holder.set(new UiBatcher<>(batch -> {
             batches.add(batch);
             if (batch.get(0) == 0) {
                 holder.get().add(1);
             }
-        }));
+        }, immediate(tasks::add)));
         holder.get().add(0);
         tasks.remove(0).run();
         assertEquals(1, tasks.size());
@@ -59,7 +68,7 @@ class UiBatcherTest {
     void oversizedBacklogIsSplitAcrossTasks() {
         List<Runnable> tasks = new ArrayList<>();
         List<List<Integer>> batches = new ArrayList<>();
-        UiBatcher<Integer> batcher = new UiBatcher<>(tasks::add, batches::add);
+        UiBatcher<Integer> batcher = new UiBatcher<>(batches::add, immediate(tasks::add));
         int total = UiBatcher.MAX_BATCH * 2 + 5;
         for (int i = 0; i < total; i++) {
             batcher.add(i);
@@ -75,7 +84,7 @@ class UiBatcherTest {
     void concurrentProducersLoseNothing() throws InterruptedException {
         ConcurrentLinkedQueue<Runnable> tasks = new ConcurrentLinkedQueue<>();
         List<long[]> received = new ArrayList<>();
-        UiBatcher<long[]> batcher = new UiBatcher<>(tasks::add, received::addAll);
+        UiBatcher<long[]> batcher = new UiBatcher<>(received::addAll, immediate(tasks::add));
         int producers = 4;
         int perProducer = 200_000;
         CountDownLatch done = new CountDownLatch(producers);

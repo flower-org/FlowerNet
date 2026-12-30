@@ -88,6 +88,9 @@ public final class PacketUiBenchmark {
         List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         command.add("-Xmx" + options.maxHeap);
+        if (options.uiIntervalMs != null) {
+            command.add("-Dflower.ui.updateIntervalMs=" + options.uiIntervalMs);
+        }
         command.add("-Xlog:gc*:file=" + runDir.resolve("gc.log") + ":uptime,level,tags");
         command.add("-Dlog4j2.configurationFile=bench-log4j2.xml");
         command.add("-Dbench.logFile=" + runDir.resolve("packetui.log"));
@@ -160,6 +163,7 @@ public final class PacketUiBenchmark {
         meta.put("options", options.forScenario());
         meta.put("repeat", options.repeat);
         meta.put("maxHeap", options.maxHeap);
+        meta.put("uiIntervalMs", options.uiIntervalMs == null ? "default (100)" : options.uiIntervalMs);
         return meta;
     }
 

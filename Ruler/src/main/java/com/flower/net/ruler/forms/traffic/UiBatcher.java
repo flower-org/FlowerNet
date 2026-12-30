@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Hands items from any thread to the UI thread in batches, in the order they were added. Drains are paced by a
@@ -20,14 +21,13 @@ final class UiBatcher<T> {
 
     /** @param consumer called on the UI thread with a non-empty batch */
     UiBatcher(Consumer<List<T>> consumer) {
-        this.consumer = consumer;
-        this.throttle = new UiThrottle(this::drain);
+        this(consumer, UiThrottle::new);
     }
 
-    UiBatcher(Consumer<List<T>> consumer, UiThrottle.Delayer delayer, Consumer<Runnable> uiExecutor,
-              java.util.function.LongSupplier clock, long intervalNanos) {
+    /** @param throttleFactory makes the throttle that paces the drain task it is given */
+    UiBatcher(Consumer<List<T>> consumer, Function<Runnable, UiThrottle> throttleFactory) {
         this.consumer = consumer;
-        this.throttle = new UiThrottle(this::drain, uiExecutor, delayer, clock, intervalNanos);
+        this.throttle = throttleFactory.apply(this::drain);
     }
 
     /** Thread-safe */

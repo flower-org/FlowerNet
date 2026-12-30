@@ -30,6 +30,8 @@ final class Options {
     boolean show = true;
     /** The production JVM's heap limit: PacketUi ships without -Xmx, which gives 3.85 GiB on the reference machine */
     String maxHeap = "3942m";
+    /** UI update interval for live traffic views (flower.ui.updateIntervalMs); null keeps the application default */
+    @javax.annotation.Nullable String uiIntervalMs;
     Path out = Path.of("build", "benchmark");
     /** Earlier results.json to compare with */
     Path baseline = null;
@@ -64,6 +66,13 @@ final class Options {
                 }
                 case "--no-show" -> o.show = false;
                 case "--max-heap" -> { o.maxHeap = need(arg, value); i++; }
+                case "--ui-interval-ms" -> {
+                    o.uiIntervalMs = need(arg, value);
+                    if (!o.uiIntervalMs.matches("\\d+")) {
+                        throw new IllegalArgumentException("--ui-interval-ms needs a whole number of milliseconds");
+                    }
+                    i++;
+                }
                 case "--out" -> { o.out = Path.of(need(arg, value)); i++; }
                 case "--baseline" -> { o.baseline = Path.of(need(arg, value)); i++; }
                 case "--label" -> { o.label = need(arg, value); i++; }
@@ -126,6 +135,7 @@ final class Options {
                   --window N                 most requests in flight, like nfbridge's queue (default 4096)
                   --recovery-cap-seconds S   longest wait for the JavaFX queue to drain (default 120)
                   --max-heap SIZE            scenario JVM -Xmx (default 3942m, the production default here)
+                  --ui-interval-ms N         UI update interval of the capture views and counters (default: app default, 100)
                   --no-show                  don't show the window (only without a display; skips rendering)
                 """;
     }

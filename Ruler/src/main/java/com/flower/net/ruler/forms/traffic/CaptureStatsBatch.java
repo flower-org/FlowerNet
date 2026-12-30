@@ -22,8 +22,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
  * least recently accessed entries are dropped (on equal access times, the earliest created). A dropped host:port that
  * comes back starts counting from 1.
  * <p>
- * The batch is played out on placeholder slots first; the observable list then gets one removal, one addition and
- * one update per entry, instead of a change (and a table re-sort) per request.
+ * The batch is played out on placeholder slots first; the list then gets at most one removal and one addition, and
+ * each touched entry's properties change once, instead of a list change per request.
  * UI thread only.
  */
 final class CaptureStatsBatch {
@@ -55,11 +55,13 @@ final class CaptureStatsBatch {
      * @param entries the entry list, in creation order
      * @param entriesByKey index of entries
      * @param maxEntries limit on the number of entries
+     * @return whether existing entries changed in place: a sorted view must re-sort, since in-place changes don't
+     * move entries by themselves (added and removed entries do update a sorted view)
      */
-    static void apply(List<CapturedRequest> requests, List<CaptureStatsEntry> entries,
+    static boolean apply(List<CapturedRequest> requests, List<CaptureStatsEntry> entries,
                       Map<EntryKey, CaptureStatsEntry> entriesByKey, int maxEntries) {
         if (requests.isEmpty()) {
-            return;
+            return false;
         }
         /* Live slots by key, for keys the batch touched (and for all entries once eviction has been needed) */
         Map<EntryKey, Slot> live = new HashMap<>();
@@ -133,6 +135,7 @@ final class CaptureStatsBatch {
             }
         }
 
+        boolean existingChanged = false;
         List<Slot> created = new ArrayList<>();
         for (Slot slot : live.values()) {
             if (slot.requests.isEmpty()) {
@@ -140,6 +143,7 @@ final class CaptureStatsBatch {
             }
             if (slot.existing != null) {
                 slot.existing.recordAll(slot.requests);
+                existingChanged = true;
             } else {
                 created.add(slot);
             }
@@ -155,6 +159,7 @@ final class CaptureStatsBatch {
             }
             entries.addAll(newEntries);
         }
+        return existingChanged;
     }
 
     /** Keeps the slot's access time as CaptureStatsEntry.record would, and its place in the eviction order */

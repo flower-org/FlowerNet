@@ -11,7 +11,6 @@ import com.flower.net.ruler.interfaces.ConnectionsTextSetter;
 import com.flower.net.ruler.interfaces.DeniedHostsListener;
 import com.flower.net.utils.IpAddressUtil;
 import javafx.animation.PauseTransition;
-import javafx.application.Platform;
 import javafx.collections.ListChangeListener;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
@@ -46,7 +45,6 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.prefs.Preferences;
@@ -90,10 +88,10 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
     final AtomicLong allowedConnections;
     final AtomicLong prohibitedConnections;
     /**
-     * Set while a counters label update is queued. Cleared before the update reads the counters: a packet counted
-     * after that queues another update, and one that saw it set was counted before, so the label never misses a count.
+     * Updates the counters label at most once per UiThrottle interval. Each update reads the counters when it runs
+     * and starts after the packets that requested it were counted, so the label always ends on the exact totals.
      */
-    final AtomicBoolean connectionStatsUpdateQueued = new AtomicBoolean();
+    final UiThrottle connectionStatsUpdate = new UiThrottle(this::updateConnectionStats);
     final ConnectionsTextSetter mainForm;
     /** The app's own node, so apps sharing a machine (e.g. SocksUi and PacketUi) don't overwrite each other's settings */
     final Preferences preferences;
@@ -660,13 +658,7 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
                 prohibitedConnections.incrementAndGet();
             }
 
-            // One queued label update covers any number of packets: it reads the counters when it runs
-            if (connectionStatsUpdateQueued.compareAndSet(false, true)) {
-                Platform.runLater(() -> {
-                    connectionStatsUpdateQueued.set(false);
-                    updateConnectionStats();
-                });
-            }
+            connectionStatsUpdate.request();
         }
 
         return check.checkResult;

@@ -1,6 +1,7 @@
 package com.flower.net.ruler.forms.traffic;
 
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 
 import java.util.ArrayList;
@@ -100,6 +101,44 @@ public final class BenchmarkAccess {
             rows.add(new RawRow(request.getHost(), request.getPort()));
         }
         return rows;
+    }
+
+    /** Selects the top displayed row of a capture table; returns the selected item, or null if the table is empty. */
+    public static @javax.annotation.Nullable Object selectTopRow(TrafficControlForm form, boolean stats) {
+        TableView<?> table = checkNotNull(stats ? statsForm(form).capturedRequestsTable : rawForm(form).capturedRequestsTable);
+        if (table.getItems().isEmpty()) {
+            return null;
+        }
+        table.getSelectionModel().select(0);
+        return table.getSelectionModel().getSelectedItem();
+    }
+
+    /**
+     * Whether a row selected earlier is still selected: "none" if nothing was selected, "evicted" if the row is gone,
+     * "kept" if it is still the selected row, "lost" otherwise.
+     */
+    public static String selectionState(TrafficControlForm form, boolean stats, @javax.annotation.Nullable Object selected) {
+        if (selected == null) {
+            return "none";
+        }
+        TableView<?> table = checkNotNull(stats ? statsForm(form).capturedRequestsTable : rawForm(form).capturedRequestsTable);
+        if (!table.getItems().contains(selected)) {
+            return "evicted";
+        }
+        return table.getSelectionModel().getSelectedItem() == selected
+                && table.getSelectionModel().getSelectedItems().size() == 1 ? "kept" : "lost";
+    }
+
+    /** Rows of the Capture Stats table as displayed that are out of the default order (most recent access first). */
+    public static int statsRowsOutOfOrder(TrafficControlForm form) {
+        List<CaptureStatsEntry> displayed = checkNotNull(statsForm(form).capturedRequestsTable).getItems();
+        int outOfOrder = 0;
+        for (int i = 1; i < displayed.size(); i++) {
+            if (displayed.get(i).getLastAccess() > displayed.get(i - 1).getLastAccess()) {
+                outOfOrder++;
+            }
+        }
+        return outOfOrder;
     }
 
     /** Address rules in the selected (auto-add target) list. */

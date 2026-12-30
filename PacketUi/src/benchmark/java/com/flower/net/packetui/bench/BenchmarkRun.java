@@ -15,6 +15,7 @@ import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
 import javafx.stage.Stage;
 
+import javax.annotation.Nullable;
 import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,6 +47,8 @@ public final class BenchmarkRun {
     static final int WARMUP_DESTINATION_OFFSET = 2_000_000;
     static final int WARMUP_POOL = 50;
     static final long WARMUP_MILLIS = 5_000;
+    /** When, into the measured traffic, the top row of each capture table is selected (as a user watching might) */
+    static final long SELECT_AFTER_MILLIS = 1_000;
     /** After the queue drains: lets the 1 s debounced rule-list save run, so it's counted in the run */
     static final long SETTLE_MILLIS = 1_500;
 
@@ -98,6 +101,9 @@ public final class BenchmarkRun {
 
         TrafficControlForm form;
         Label countersLabel;
+        /** Rows selected during the traffic, to check that selection follows them through updates and re-sorts */
+        volatile @Nullable Object statsSelected;
+        volatile @Nullable Object rawSelected;
         Stage stage;
 
         Runner(Scenario scenario, Options options) {
@@ -191,6 +197,7 @@ public final class BenchmarkRun {
                 return null;
             }, 30_000);
             result.put("windowShown", options.show);
+            result.put("uiUpdateIntervalMs", System.getProperty("flower.ui.updateIntervalMs", "default"));
         }
 
         void measure(Path socket) throws Exception {
@@ -223,6 +230,23 @@ public final class BenchmarkRun {
             long cpuBefore = meter.processCpuNanos();
             probe.start();
             long start = System.nanoTime();
+            Thread selector = new Thread(() -> {
+                try {
+                    Thread.sleep(SELECT_AFTER_MILLIS);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                Platform.runLater(() -> {
+                    if (scenario.capture().stats) {
+                        statsSelected = BenchmarkAccess.selectTopRow(form, true);
+                    }
+                    if (scenario.capture().raw) {
+                        rawSelected = BenchmarkAccess.selectTopRow(form, false);
+                    }
+                });
+            }, "bench-select");
+            selector.setDaemon(true);
+            selector.start();
 
             load.run();
 
@@ -510,6 +534,16 @@ public final class BenchmarkRun {
                 if (distinct <= limit) {
                     check(failures, "Capture Stats count total", sent, sum);
                 }
+                int outOfOrder = fx(() -> BenchmarkAccess.statsRowsOutOfOrder(form), 30_000);
+                accuracy.put("statsRowsOutOfOrder", outOfOrder);
+                if (outOfOrder > 0) {
+                    failures.add(outOfOrder + " Capture Stats rows are out of the table's sort order");
+                }
+                String selection = fx(() -> BenchmarkAccess.selectionState(form, true, statsSelected), 30_000);
+                accuracy.put("statsSelection", selection);
+                if (selection.equals("lost")) {
+                    failures.add("the selected Capture Stats row lost its selection");
+                }
             }
 
             if (scenario.capture().raw) {
@@ -529,6 +563,11 @@ public final class BenchmarkRun {
                 accuracy.put("rawRowsOutOfOrder", mismatched);
                 if (mismatched > 0) {
                     failures.add(mismatched + " Raw Capture rows are not the last packets in order");
+                }
+                String selection = fx(() -> BenchmarkAccess.selectionState(form, false, rawSelected), 30_000);
+                accuracy.put("rawSelection", selection);
+                if (selection.equals("lost")) {
+                    failures.add("the selected Raw Capture row lost its selection");
                 }
             }
 

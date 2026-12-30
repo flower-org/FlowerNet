@@ -33,7 +33,7 @@ public class DnsServer implements AutoCloseable {
     private static int SOCKS_SERVER_PORT = -1;
     private static final String OTHER_DNS_TLS_SERVER_ADDRESS = "1.1.1.1";
     private static final int OTHER_DNS_TLS_SERVER_PORT = 853;
-    private static final TrustManagerFactory TRUST_MANAGER = PkiUtil.getTrustManagerForCertificateResource("oneone_cert.pem");
+    static final TrustManagerFactory TRUST_MANAGER = PkiUtil.getTrustManagerForCertificateResource("oneone_cert.pem");
 
     private static final int DNS_SERVER_PORT = 5300;
     private static final boolean DONT_USE_CACHE = false;
@@ -49,7 +49,7 @@ public class DnsServer implements AutoCloseable {
             useCache = Boolean.parseBoolean(args[1]);
         }
 
-        final DnsOverTlsClient client;
+        final DnsUpstream client;
         if (args.length > 2) {
             SOCKS_SERVER_ADDRESS = args[2];
             SOCKS_SERVER_PORT = Integer.parseInt(args[3]);
@@ -84,12 +84,12 @@ public class DnsServer implements AutoCloseable {
         }
     }
 
-    private final DnsOverTlsClient client;
+    private final DnsUpstream client;
     private final NioEventLoopGroup group;
     /** UDP and TCP channels, for every bind address. */
     private final List<Channel> channels;
 
-    private DnsServer(DnsOverTlsClient client, NioEventLoopGroup group, List<Channel> channels) {
+    private DnsServer(DnsUpstream client, NioEventLoopGroup group, List<Channel> channels) {
         this.client = client;
         this.group = group;
         this.channels = channels;
@@ -104,12 +104,17 @@ public class DnsServer implements AutoCloseable {
      */
     public static DnsServer start(int port, boolean useCache)
             throws SSLException, InterruptedException, BindException {
-        return start(port, new DnsOverTlsClient(OTHER_DNS_TLS_SERVER_ADDRESS, OTHER_DNS_TLS_SERVER_PORT,
-                TRUST_MANAGER, useCache, null));
+        return start(port, defaultUpstream(useCache));
     }
 
-    /** Like {@link #start(List, int, DnsOverTlsClient, ClientAccess)} on {@link #DEFAULT_BIND_ADDRESSES} with the default access. */
-    public static DnsServer start(int port, DnsOverTlsClient client) throws InterruptedException, BindException {
+    /** The upstream used unless another is given: 1.1.1.1 over TLS, trusting only the bundled certificate. */
+    public static DnsOverTlsClient defaultUpstream(boolean useCache) throws SSLException {
+        return new DnsOverTlsClient(OTHER_DNS_TLS_SERVER_ADDRESS, OTHER_DNS_TLS_SERVER_PORT,
+                TRUST_MANAGER, useCache, null);
+    }
+
+    /** Like {@link #start(List, int, DnsUpstream, ClientAccess)} on {@link #DEFAULT_BIND_ADDRESSES} with the default access. */
+    public static DnsServer start(int port, DnsUpstream client) throws InterruptedException, BindException {
         return start(DEFAULT_BIND_ADDRESSES, port, client, ClientAccess.defaults());
     }
 
@@ -118,17 +123,17 @@ public class DnsServer implements AutoCloseable {
      * only clients {@code access} allows. Use {@code "0.0.0.0"} or {@code "::"} to listen on all interfaces.
      * Returns once it's listening. The server takes ownership of the client and shuts it down on {@link #close()}.
      */
-    public static DnsServer start(String bindAddress, int port, DnsOverTlsClient client, ClientAccess access)
+    public static DnsServer start(String bindAddress, int port, DnsUpstream client, ClientAccess access)
             throws InterruptedException, BindException {
         return start(List.of(bindAddress), port, client, access);
     }
 
     /**
-     * Like {@link #start(String, int, DnsOverTlsClient, ClientAccess)}, listening on each of {@code bindAddresses}.
+     * Like {@link #start(String, int, DnsUpstream, ClientAccess)}, listening on each of {@code bindAddresses}.
      * Addresses that aren't on any interface (such as {@code ::1} with IPv6 disabled) are skipped with a warning;
      * fails if none are left, or if binding one that is there fails (such as the port being in use).
      */
-    public static DnsServer start(List<String> bindAddresses, int port, DnsOverTlsClient client, ClientAccess access)
+    public static DnsServer start(List<String> bindAddresses, int port, DnsUpstream client, ClientAccess access)
             throws InterruptedException, BindException {
         if (bindAddresses.isEmpty()) {
             throw new IllegalArgumentException("No bind addresses");
@@ -188,6 +193,11 @@ public class DnsServer implements AutoCloseable {
         } catch (UnknownHostException | SocketException e) {
             return false;
         }
+    }
+
+    /** What this server forwards queries to. */
+    DnsUpstream upstream() {
+        return client;
     }
 
     /** The hosts this server has resolved for its clients, looked up by IP; null if its client doesn't track them. */

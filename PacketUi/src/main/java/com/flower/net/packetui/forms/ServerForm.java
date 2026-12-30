@@ -7,19 +7,24 @@ import com.flower.net.dns.DnsServer;
 import com.flower.net.packetui.MainApp;
 import com.flower.net.packetui.server.ConnectionFilterDecider;
 import com.flower.net.packetui.server.DeciderServer;
+import com.flower.net.packetui.server.DnsUpstreamSettings;
 import com.flower.net.packetui.server.Subnets;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.AnchorPane;
+import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nullable;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -50,6 +55,12 @@ public class ServerForm extends AnchorPane implements Refreshable {
     /** What the decider currently uses; Apply is enabled only when the field says something else. */
     Subnets appliedSubnets = Subnets.EMPTY;
 
+    @Nullable @FXML CheckBox customDnsCheckBox;
+    @Nullable @FXML TextField dnsServerTextField;
+    @Nullable @FXML ComboBox<DnsUpstreamSettings.Protocol> dnsProtocolComboBox;
+    @Nullable @FXML TextField dnsCertificateTextField;
+    @Nullable @FXML Button dnsCertificateBrowseButton;
+
     @Nullable Stage stage;
 
     public void setStage(Stage stage) {
@@ -74,6 +85,7 @@ public class ServerForm extends AnchorPane implements Refreshable {
         decider = new ConnectionFilterDecider();
         server = new DeciderServer(decider);
         loadInternalSubnets();
+        loadDnsSettings();
 
         refreshContent();
     }
@@ -91,6 +103,16 @@ public class ServerForm extends AnchorPane implements Refreshable {
         try {
             startLock.lock();
             if (!isStarted) {
+                // Checked before anything starts, so a mistake here leaves nothing half running
+                DnsUpstreamSettings.Upstream dnsUpstream;
+                try {
+                    dnsUpstream = dnsSettings().validate();
+                } catch (IllegalArgumentException e) {
+                    mainApp.setStatusText("Server failed to start");
+                    new Alert(Alert.AlertType.ERROR, "Invalid DNS settings:\n" + e.getMessage(),
+                            ButtonType.OK).showAndWait();
+                    return;
+                }
                 String socketPathStr = checkNotNull(socketPathTextField).getText().trim();
                 Path socketPath;
                 try {
@@ -106,20 +128,23 @@ public class ServerForm extends AnchorPane implements Refreshable {
                     return;
                 }
                 try {
-                    DnsServer dns = DnsServer.start(DNS_PORT, true);
+                    DnsServer dns = DnsUpstreamSettings.start(dnsUpstream, DNS_PORT, true);
                     dnsServer = dns;
                     decider.setResolvedHosts(dns.resolvedHosts());
                 } catch (Exception e) {
                     server.stop();
                     mainApp.setStatusText("Server failed to start");
-                    new Alert(Alert.AlertType.ERROR, "Failed to start DNS server on port " + DNS_PORT + ":\n" + e,
+                    new Alert(Alert.AlertType.ERROR, "Failed to start DNS server on port " + DNS_PORT
+                            + (dnsUpstream == null ? "" : " with upstream " + dnsUpstream) + ":\n" + e,
                             ButtonType.OK).showAndWait();
                     return;
                 }
-                mainApp.setStatusText("Server started on " + socketPath + ", DNS on 127.0.0.1 and ::1 port " + DNS_PORT);
+                mainApp.setStatusText("Server started on " + socketPath + ", DNS on 127.0.0.1 and ::1 port " + DNS_PORT
+                        + (dnsUpstream == null ? "" : ", upstream " + dnsUpstream));
                 isStarted = true;
             }
             checkNotNull(socketPathTextField).setDisable(true);
+            updateDnsControls();
             checkNotNull(startButton).setDisable(true);
             checkNotNull(stopButton).setDisable(false);
         } finally {
@@ -142,10 +167,75 @@ public class ServerForm extends AnchorPane implements Refreshable {
                 isStarted = false;
             }
             checkNotNull(socketPathTextField).setDisable(false);
+            updateDnsControls();
             checkNotNull(startButton).setDisable(false);
             checkNotNull(stopButton).setDisable(true);
         } finally {
             startLock.unlock();
+        }
+    }
+
+    void loadDnsSettings() {
+        CheckBox custom = checkNotNull(customDnsCheckBox);
+        TextField serverField = checkNotNull(dnsServerTextField);
+        ComboBox<DnsUpstreamSettings.Protocol> protocol = checkNotNull(dnsProtocolComboBox);
+        TextField certificate = checkNotNull(dnsCertificateTextField);
+
+        DnsUpstreamSettings settings = DnsUpstreamSettings.load(Preferences.userRoot());
+        protocol.getItems().setAll(DnsUpstreamSettings.Protocol.values());
+        custom.setSelected(settings.custom());
+        serverField.setText(settings.server());
+        protocol.setValue(settings.protocol());
+        certificate.setText(settings.certificatePath());
+
+        // Saved as typed; they're checked when the server starts
+        custom.selectedProperty().addListener((observable, oldValue, newValue) -> dnsSettingsChanged());
+        serverField.textProperty().addListener((observable, oldValue, newValue) -> dnsSettingsChanged());
+        protocol.valueProperty().addListener((observable, oldValue, newValue) -> dnsSettingsChanged());
+        certificate.textProperty().addListener((observable, oldValue, newValue) -> dnsSettingsChanged());
+        updateDnsControls();
+    }
+
+    DnsUpstreamSettings dnsSettings() {
+        // The protocol is passed as selected, even if nothing is: it's never guessed
+        return new DnsUpstreamSettings(checkNotNull(customDnsCheckBox).isSelected(),
+                checkNotNull(dnsServerTextField).getText().trim(),
+                checkNotNull(dnsProtocolComboBox).getValue(),
+                checkNotNull(dnsCertificateTextField).getText().trim());
+    }
+
+    void dnsSettingsChanged() {
+        dnsSettings().save(Preferences.userRoot());
+        updateDnsControls();
+    }
+
+    /** The upstream can't change under a running server; the certificate only matters for custom DNS over TLS. */
+    void updateDnsControls() {
+        boolean custom = checkNotNull(customDnsCheckBox).isSelected();
+        boolean noCertificate = isStarted || !custom
+                || checkNotNull(dnsProtocolComboBox).getValue() != DnsUpstreamSettings.Protocol.TLS;
+        checkNotNull(customDnsCheckBox).setDisable(isStarted);
+        checkNotNull(dnsServerTextField).setDisable(isStarted || !custom);
+        checkNotNull(dnsProtocolComboBox).setDisable(isStarted || !custom);
+        checkNotNull(dnsCertificateTextField).setDisable(noCertificate);
+        checkNotNull(dnsCertificateBrowseButton).setDisable(noCertificate);
+    }
+
+    public void browseDnsCertificate() {
+        TextField certificate = checkNotNull(dnsCertificateTextField);
+        FileChooser fileChooser = new FileChooser();
+        fileChooser.setTitle("DNS server certificate (PEM)");
+        fileChooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter("PEM certificates", "*.pem", "*.crt", "*.cer"),
+                new FileChooser.ExtensionFilter("All files", "*"));
+        File current = new File(certificate.getText().trim());
+        File folder = current.getParentFile();
+        if (folder != null && folder.isDirectory()) {
+            fileChooser.setInitialDirectory(folder);
+        }
+        File file = fileChooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
+        if (file != null) {
+            certificate.setText(file.getPath());
         }
     }
 

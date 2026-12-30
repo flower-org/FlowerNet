@@ -11,6 +11,9 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -53,6 +56,23 @@ class DnsServerTest {
         try (DatagramSocket taken = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
             assertThrows(BindException.class, () -> DnsServer.start(List.of("127.0.0.1"), taken.getLocalPort(),
                     client(), ClientAccess.defaults()));
+        }
+    }
+
+    @Test
+    void defaultUpstreamIsCloudflareOverTlsWithTheBundledCertificate() throws Exception {
+        java.security.cert.X509Certificate bundled =
+                com.flower.crypt.PkiUtil.getCertificateFromResource("oneone_cert.pem");
+        try (DnsServer server = DnsServer.start(freePort(), true)) {
+            DnsOverTlsClient upstream = (DnsOverTlsClient) server.upstream();
+            assertEquals("1.1.1.1", upstream.dnsServerAddress().getHostAddress());
+            assertEquals(853, upstream.dnsServerPort());
+            assertNotNull(server.resolvedHosts());
+        }
+        // Only the bundled certificate is trusted, nothing from the system's trust store
+        for (javax.net.ssl.TrustManager trustManager : DnsServer.TRUST_MANAGER.getTrustManagers()) {
+            assertArrayEquals(new java.security.cert.X509Certificate[] {bundled},
+                    ((javax.net.ssl.X509TrustManager) trustManager).getAcceptedIssuers());
         }
     }
 

@@ -14,8 +14,6 @@ import io.netty.handler.codec.dns.DnsSection;
  * (RFC 4035 / RFC 6840), and puts the opcode at the wrong offset.
  */
 public class TcpDnsQueryFullHeaderEncoder extends MessageToByteEncoder<DnsQuery> {
-    private final DnsRecordEncoder recordEncoder = DnsRecordEncoder.DEFAULT;
-
     static int headerFlags(DnsQuery query) {
         int flags = (query.opCode().byteValue() & 0xF) << 11;
         if (query.isRecursionDesired()) {
@@ -25,10 +23,9 @@ public class TcpDnsQueryFullHeaderEncoder extends MessageToByteEncoder<DnsQuery>
         return flags;
     }
 
-    @Override
-    protected void encode(ChannelHandlerContext ctx, DnsQuery query, ByteBuf out) throws Exception {
-        int start = out.writerIndex();
-        out.writeShort(0);
+    /** Writes the query as a DNS message, without the TCP length prefix: also what goes in a UDP datagram. */
+    public static void encodeMessage(DnsQuery query, ByteBuf out) throws Exception {
+        DnsRecordEncoder recordEncoder = DnsRecordEncoder.DEFAULT;
         out.writeShort(query.id());
         out.writeShort(headerFlags(query));
         for (DnsSection section : DnsSection.values()) {
@@ -43,6 +40,13 @@ public class TcpDnsQueryFullHeaderEncoder extends MessageToByteEncoder<DnsQuery>
                 }
             }
         }
+    }
+
+    @Override
+    protected void encode(ChannelHandlerContext ctx, DnsQuery query, ByteBuf out) throws Exception {
+        int start = out.writerIndex();
+        out.writeShort(0);
+        encodeMessage(query, out);
         out.setShort(start, out.writerIndex() - start - 2);
     }
 

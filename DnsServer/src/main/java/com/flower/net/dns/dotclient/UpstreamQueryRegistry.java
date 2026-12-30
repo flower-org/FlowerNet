@@ -15,7 +15,6 @@ import java.security.SecureRandom;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -38,8 +37,10 @@ public class UpstreamQueryRegistry {
         private final Consumer<DefaultDnsResponse> callback;
         @Nullable private volatile ScheduledFuture<?> timeoutFuture;
         @Nullable private volatile ScheduledFuture<?> retryFuture;
-        /** Number of the current send attempt, starting at 0. */
-        private final AtomicInteger attempt = new AtomicInteger();
+        /** Number of the current send attempt, starting at 0. Guarded by this entry, like the fields below. */
+        private int attempt;
+        /** The first attempt sent over a stream transport (TCP) after a truncated answer; -1 if none. */
+        private int streamFromAttempt = -1;
         /** The query as sent upstream; owned by this entry and released when it finishes. */
         @Nullable private DnsQuery upstreamQuery;
         private boolean finished;
@@ -56,11 +57,49 @@ public class UpstreamQueryRegistry {
         public DnsQuestion question() { return question; }
         public Consumer<DefaultDnsResponse> callback() { return callback; }
 
-        public int attempt() { return attempt.get(); }
+        public synchronized int attempt() { return attempt; }
+
+        /** Whether {@code attempt} is still the current one: a superseded attempt mustn't send or schedule anything. */
+        public synchronized boolean isCurrent(int attempt) {
+            return this.attempt == attempt;
+        }
 
         /** Moves to the next attempt if {@code fromAttempt} is still the current one; false if someone else did. */
-        public boolean advanceAttempt(int fromAttempt) {
-            return attempt.compareAndSet(fromAttempt, fromAttempt + 1);
+        public synchronized boolean advanceAttempt(int fromAttempt) {
+            if (attempt != fromAttempt) {
+                return false;
+            }
+            attempt++;
+            return true;
+        }
+
+        /**
+         * After a truncated answer: ends the current attempt without counting it as failed, and returns the number
+         * of the attempt to start in its place, which goes over a stream transport, as do all later ones.
+         * Whatever was waiting for the replaced attempt (its timer, its send failing) can no longer start another.
+         * The new attempt is allowed even if the replaced one was the last: retry limits stay as they were.
+         * Done in one step with respect to {@link #advanceAttempt}, so a timer firing at the same moment either
+         * moves on first (and its attempt is then replaced) or finds its attempt already replaced: either way only
+         * one attempt is current, and only it goes over the stream transport.
+         * @return the new attempt's number, or -1 if the query already switched
+         */
+        public synchronized int switchToStream() {
+            if (streamFromAttempt >= 0) {
+                return -1;
+            }
+            attempt++;
+            streamFromAttempt = attempt;
+            return attempt;
+        }
+
+        /** Whether {@code attempt} goes over a stream transport, fixed when the attempt's number was handed out. */
+        public synchronized boolean usesStream(int attempt) {
+            return streamFromAttempt >= 0 && attempt >= streamFromAttempt;
+        }
+
+        /** The number of the last attempt allowed, counting from 0, given {@code maxRetries} retries. */
+        public synchronized int lastAttempt(int maxRetries) {
+            return maxRetries + (streamFromAttempt >= 0 ? 1 : 0);
         }
 
         /** Hands the upstream query to this entry, which releases it when finished. */
@@ -140,11 +179,11 @@ public class UpstreamQueryRegistry {
     }
 
     /**
-     * Finds and removes the query that the response answers.
+     * Finds the query that the response answers, leaving it pending.
      * @return the matching query, or null if the ID is unknown or the question doesn't match
      */
     @Nullable
-    public PendingQuery complete(DnsResponse response) {
+    public PendingQuery find(DnsResponse response) {
         PendingQuery entry = pending.get(response.id());
         if (entry == null) {
             LOGGER.info("Upstream response with unknown or expired ID {}", response.id());
@@ -162,9 +201,18 @@ public class UpstreamQueryRegistry {
                         : responseQuestion.name() + " " + responseQuestion.type() + " " + responseQuestion.dnsClass());
             return null;
         }
+        return entry;
+    }
 
-        if (!pending.remove(response.id(), entry)) {
-            // Completed or timed out concurrently
+    /**
+     * Finds and removes the query that the response answers.
+     * @return the matching query, or null if the ID is unknown or the question doesn't match
+     */
+    @Nullable
+    public PendingQuery complete(DnsResponse response) {
+        PendingQuery entry = find(response);
+        if (entry == null || !pending.remove(response.id(), entry)) {
+            // No match, or completed or timed out concurrently
             return null;
         }
         entry.finish();
@@ -183,14 +231,23 @@ public class UpstreamQueryRegistry {
         return false;
     }
 
-    /** Runs {@code action} after the delay if the query is still pending then; replaces any earlier scheduled retry. */
-    public void scheduleRetry(PendingQuery entry, long delayMillis, Runnable action) {
-        PendingQuery.cancel(entry.retryFuture);
-        entry.retryFuture = scheduler.schedule(() -> {
-            if (pending.get(entry.upstreamId) == entry) {
-                action.run();
+    /**
+     * Runs {@code action} after the delay if the query is still pending and {@code attempt} still current then;
+     * replaces any earlier scheduled retry. Does nothing if {@code attempt} is no longer current or the query
+     * finished, so a superseded attempt can't replace the current attempt's timer.
+     */
+    public void scheduleRetry(PendingQuery entry, int attempt, long delayMillis, Runnable action) {
+        synchronized (entry) {
+            if (entry.finished || entry.attempt != attempt) {
+                return;
             }
-        }, delayMillis, TimeUnit.MILLISECONDS);
+            PendingQuery.cancel(entry.retryFuture);
+            entry.retryFuture = scheduler.schedule(() -> {
+                if (pending.get(entry.upstreamId) == entry && entry.isCurrent(attempt)) {
+                    action.run();
+                }
+            }, delayMillis, TimeUnit.MILLISECONDS);
+        }
     }
 
     public int inFlightCount() {

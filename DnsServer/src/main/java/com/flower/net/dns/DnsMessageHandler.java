@@ -1,6 +1,5 @@
 package com.flower.net.dns;
 
-import com.flower.net.dns.dotclient.DnsOverTlsClient;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.socket.DatagramPacket;
@@ -15,11 +14,11 @@ import java.util.function.Consumer;
 /** Answers UDP queries; replies larger than the client can receive are truncated, so it retries over TCP. */
 public class DnsMessageHandler extends AbstractDnsQueryHandler<DatagramDnsQuery> {
     /** Uses the default {@link ClientAccess}, shared by all handlers created this way. */
-    public DnsMessageHandler(DnsOverTlsClient client) {
+    public DnsMessageHandler(DnsUpstream client) {
         this(client, ClientAccess.sharedDefault());
     }
 
-    public DnsMessageHandler(DnsOverTlsClient client, ClientAccess access) {
+    public DnsMessageHandler(DnsUpstream client, ClientAccess access) {
         super(client, access);
     }
 

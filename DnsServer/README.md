@@ -58,6 +58,35 @@ server.close();                                    // on app shutdown
 For a SOCKS proxy, build a `DnsOverTlsClient` yourself and call `DnsServer.start(port, client)`; the server owns
 the client and shuts it down on `close()`.
 
+Upstreams: the server forwards to a `DnsUpstream`. `DnsServer.start(port, useCache)` uses the default one, 1.1.1.1
+over TLS (port 853), trusting only the bundled `oneone_cert.pem`. To use another resolver, pass your own:
+
+```java
+// Regular DNS: UDP, and TCP for answers that come back truncated (TC)
+DnsServer.start(5300, new PlainDnsClient(InetAddress.getByName("192.168.1.1"), 53, true));
+
+// DNS over TLS, trusting only a server that presents exactly the certificate in that PEM file
+DnsServer.start(5300, new DnsOverTlsClient("192.168.1.1", 853,
+        PinnedCertificate.trustManagerFor(Path.of("/etc/flowernet/dns.pem")), true, null));
+```
+
+Both clients extend `UpstreamDnsClient`, which holds everything that doesn't depend on the transport: the answer
+cache, resolved hosts, coalescing of identical queries, upstream IDs, retries (3 attempts, 1.2s apart) and the 4s
+deadline after which the client gets SERVFAIL. There's no fallback: an upstream that can't be reached or verified
+means SERVFAIL, never another server, and never plain DNS in place of TLS.
+
+`PinnedCertificate.trustManagerFor` pins the certificate in the file: a connection is trusted only if the server
+presents exactly that certificate (compared byte for byte), and only while it's within its validity period, which is
+checked at every TLS handshake. No chain is built and the system's trusted authorities aren't used, so a certificate
+issued by the supplied one, or a new certificate for the same key, is not accepted; the server's name isn't checked,
+as an exact match already identifies it. The file is rejected up front (`IllegalArgumentException` with a message
+for the user) if it's missing, unreadable, not PEM, malformed, holds more than one certificate, is a CA certificate
+(basic constraints `CA:TRUE`), or is expired or not valid yet. The bundled `oneone_cert.pem` for 1.1.1.1 is handled
+as before, through `PkiUtil`.
+
+Regular DNS isn't encrypted or authenticated. `PlainDnsClient` accepts a UDP answer only from the server's address
+and port, with the ID (random, 16 bits) and question of a query in flight; all queries share one UDP socket.
+
 Access: by default the server listens on loopback only (127.0.0.1 and ::1), so it isn't an open resolver. To serve a network, pass a bind
 address and a `ClientAccess`: `DnsServer.start("0.0.0.0", port, client, new ClientAccess(List.of("192.168.1.0/24"),
 50, 100))`. Clients outside the allowed subnets get REFUSED; each client IP is rate limited (queries/second, burst)

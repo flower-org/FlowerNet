@@ -1,6 +1,5 @@
 package com.flower.net.dns;
 
-import com.flower.net.dns.dotclient.DnsOverTlsClient;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -25,10 +24,10 @@ import java.util.function.Consumer;
 public abstract class AbstractDnsQueryHandler<Q extends DnsQuery> extends SimpleChannelInboundHandler<Q> {
     final static Logger LOGGER = LoggerFactory.getLogger(AbstractDnsQueryHandler.class);
 
-    public final DnsOverTlsClient client;
+    public final DnsUpstream client;
     private final ClientAccess access;
 
-    protected AbstractDnsQueryHandler(DnsOverTlsClient client, ClientAccess access) {
+    protected AbstractDnsQueryHandler(DnsUpstream client, ClientAccess access) {
         this.client = client;
         this.access = access;
     }

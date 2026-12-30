@@ -35,6 +35,46 @@ dig @127.0.0.1 -p 5300 example.com +short    # prints IPs
 dig @::1 -p 5300 example.com +short          # prints IPs
 ```
 
+### Choosing the upstream resolver
+
+PacketUi's DNS server doesn't resolve names itself: it forwards to an upstream resolver. By default that's
+`1.1.1.1` over TLS (port `853`), verified against a certificate bundled with PacketUi. To use another one, set it in
+the **DNS** section of the **Server** tab before clicking **Start** (the fields are locked while the server runs;
+click **Stop** to change them). The settings are remembered.
+
+| Mode | Upstream | Port | Certificate |
+|------|----------|------|-------------|
+| **Use custom DNS** unchecked | `1.1.1.1`, DNS over TLS | 853 | bundled |
+| Checked, **Regular DNS** | the IP you enter | 53 (UDP, TCP for large answers) | none |
+| Checked, **DNS over TLS** | the IP you enter | 853 | required: a PEM file you choose |
+
+- **DNS server** is an IPv4 or IPv6 address, such as `192.168.1.1` or `2001:db8::1`: no host name, no port.
+- Regular DNS can't point at this machine (`127.0.0.1`, `::1`): the redirect from step 1 would send the queries
+  straight back to PacketUi.
+- Regular DNS is neither encrypted nor authenticated: anyone on the path to the server can read and forge answers.
+- For DNS over TLS, the **Certificate** file must be the server's own certificate. The server is trusted only if
+  it presents exactly that certificate, and only until the certificate expires; the system's certificate authorities
+  are not used. The file must hold exactly one PEM certificate that is currently valid. A CA certificate is refused:
+  give the server's certificate, not its issuer's. To get a server's certificate:
+
+  ```bash
+  openssl s_client -connect 192.168.1.1:853 </dev/null 2>/dev/null | openssl x509 -outform PEM > dns-server.pem
+  ```
+
+  That trusts whatever answered at that moment, so run it on a network you trust, or better, copy the certificate
+  from the server itself. When the server's certificate is renewed (even with the same key), names stop resolving
+  until you replace the file and restart the server.
+- A self-signed certificate made with plain `openssl req -x509` is marked as a CA and will be refused. Create the
+  server's certificate with `-addext basicConstraints=critical,CA:FALSE` (and its IP in
+  `-addext subjectAltName=IP:192.168.1.1`).
+- If a saved protocol can't be read back, the selector is left empty and a custom upstream won't start until you
+  choose one: PacketUi never picks regular DNS for you.
+- There's no fallback. If the chosen server is down, unreachable or presents a different certificate, names stop
+  resolving (programs get `SERVFAIL`); PacketUi doesn't try `1.1.1.1`, and never sends DNS over TLS queries
+  unencrypted.
+- Invalid settings are reported when you click **Start**, and nothing is started.
+- PacketUi's packet rules must allow the upstream you chose: the IP on UDP and TCP port `53`, or TCP port `853`.
+
 ## 3. Stop NetworkManager managing DNS
 
 Skip this step if NetworkManager is purged (see [PURGE-NETWORKMANAGER.md](PURGE-NETWORKMANAGER.md)).
@@ -112,7 +152,7 @@ PacketUi itself doesn't persist: until it's started and you click **Start**, DNS
 |---------|-------------|
 | `dig example.com` still answers with PacketUi stopped | Something else answers on `:5300`: `ss -tulpn \| grep 5300` for a leftover process. Or the redirect isn't loaded: `sudo nft list table ip nfbridge_dns` and `ip6 nfbridge_dns`. |
 | `/etc/resolv.conf` gets a `nameserver` line again | Something else manages it: check step 3 is in place, and that no other resolver package (`resolvconf`, `openresolv`) is installed. |
-| Everything fails with PacketUi running | `dig @127.0.0.1 -p 5300 example.com`. If that fails, PacketUi can't reach its upstream: its packet rules must allow `1.1.1.1` port `853`. If it works but `dig example.com` doesn't, packet rules must allow `127.0.0.1:5300` on `lo`, or the redirect isn't loaded. |
+| Everything fails with PacketUi running | `dig @127.0.0.1 -p 5300 example.com`. If that fails, PacketUi can't reach its upstream: its packet rules must allow the upstream (`1.1.1.1` port `853` unless you [chose another](#choosing-the-upstream-resolver)), or a custom upstream is down, or its certificate isn't the supplied one or has expired (see PacketUi's log for `TLS Handshake Failed`). If it works but `dig example.com` doesn't, packet rules must allow `127.0.0.1:5300` on `lo`, or the redirect isn't loaded. |
 | Rules match IPs, not host names | The program resolved the name some other way (browser DNS over HTTPS, hard-coded IPs, or a lookup made before this setup). |
 
 ## Undo

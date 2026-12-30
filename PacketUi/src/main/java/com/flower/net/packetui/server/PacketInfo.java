@@ -17,6 +17,32 @@ public record PacketInfo(int ipProtocol, String srcHost, int srcPort, String dst
     private static final int IPV6_AH = 51;
     private static final int IPV6_DEST_OPTIONS = 60;
 
+    private static final int IPV4_SRC_OFFSET = 12;
+    private static final int IPV4_DST_OFFSET = 16;
+    private static final int IPV6_SRC_OFFSET = 8;
+    private static final int IPV6_DST_OFFSET = 24;
+
+    /*
+     * Where the addresses are in a packet parse() accepted, so they can be read in place instead of parsing srcHost
+     * and dstHost back: 4 bytes for IPv4, 16 for IPv6.
+     */
+
+    static int addressLength(byte[] packet) {
+        return isIpv4(packet) ? 4 : 16;
+    }
+
+    static int srcAddressOffset(byte[] packet) {
+        return isIpv4(packet) ? IPV4_SRC_OFFSET : IPV6_SRC_OFFSET;
+    }
+
+    static int dstAddressOffset(byte[] packet) {
+        return isIpv4(packet) ? IPV4_DST_OFFSET : IPV6_DST_OFFSET;
+    }
+
+    private static boolean isIpv4(byte[] packet) {
+        return (packet[0] & 0xF0) >>> 4 == 4;
+    }
+
     /** @return null if the packet is not a well-formed IPv4/IPv6 packet */
     public static @Nullable PacketInfo parse(byte[] packet) {
         if (packet.length < 1) {
@@ -41,8 +67,8 @@ public record PacketInfo(int ipProtocol, String srcHost, int srcPort, String dst
         }
         int protocol = u8(packet, 9);
         int fragmentOffset = u16(packet, 6) & 0x1FFF;
-        String src = IpAddressUtil.toCanonicalString(packet, 12, 4);
-        String dst = IpAddressUtil.toCanonicalString(packet, 16, 4);
+        String src = IpAddressUtil.toCanonicalString(packet, IPV4_SRC_OFFSET, 4);
+        String dst = IpAddressUtil.toCanonicalString(packet, IPV4_DST_OFFSET, 4);
         return withPorts(packet, protocol, src, dst, fragmentOffset == 0 ? headerLength : -1);
     }
 
@@ -50,8 +76,8 @@ public record PacketInfo(int ipProtocol, String srcHost, int srcPort, String dst
         if (packet.length < 40) {
             return null;
         }
-        String src = IpAddressUtil.toCanonicalString(packet, 8, 16);
-        String dst = IpAddressUtil.toCanonicalString(packet, 24, 16);
+        String src = IpAddressUtil.toCanonicalString(packet, IPV6_SRC_OFFSET, 16);
+        String dst = IpAddressUtil.toCanonicalString(packet, IPV6_DST_OFFSET, 16);
 
         int nextHeader = u8(packet, 6);
         int offset = 40;

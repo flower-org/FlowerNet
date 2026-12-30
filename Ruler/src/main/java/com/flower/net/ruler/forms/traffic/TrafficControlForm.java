@@ -112,6 +112,12 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
      */
     volatile boolean directionDefaultEnabled;
     volatile Set<TrafficDirection> directionDefaultAllowed = Collections.unmodifiableSet(EnumSet.allOf(TrafficDirection.class));
+    /**
+     * Mirrors of the filtering mode combo box and the direct IP access checkbox, so connection threads never read
+     * JavaFX controls. Set on the UI thread before filteringChanged() re-checks anything.
+     */
+    volatile Access defaultAccess = Access.DENY;
+    volatile boolean directIpAccessAllowed;
     /** Capture views in tab order; snapshot replaced on the UI thread, read on connection threads */
     volatile List<CaptureForm> captureForms = List.of();
     /** Answers of active lists per destination; invalidated right after rules, list activation or list order change */
@@ -209,7 +215,9 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
         if (savedMode != null && comboBox.getItems().contains(savedMode)) {
             comboBox.setValue(savedMode);
         }
+        defaultAccess = toDefaultAccess(comboBox.getValue());
         comboBox.valueProperty().addListener((obs, oldValue, newValue) -> {
+            defaultAccess = toDefaultAccess(newValue);
             if (newValue != null) {
                 preferences.put(FILTERING_MODE_PREF, newValue);
             }
@@ -221,7 +229,9 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
     void initDirectIpAccess() {
         CheckBox checkBox = checkNotNull(allowDirectIpAccessCheckBox);
         checkBox.setSelected(preferences.getBoolean(ALLOW_DIRECT_IP_ACCESS_PREF, checkBox.isSelected()));
+        directIpAccessAllowed = checkBox.isSelected();
         checkBox.selectedProperty().addListener((obs, oldValue, newValue) -> {
+            directIpAccessAllowed = newValue;
             preferences.putBoolean(ALLOW_DIRECT_IP_ACCESS_PREF, newValue);
             filteringChanged();
         });
@@ -565,13 +575,14 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
         }
     }
 
+    /** The filtering mode. Thread-safe. */
     public Access getDefaultAccessType() {
-        String modeStr = checkNotNull(filteringModeComboBox).getSelectionModel().getSelectedItem();
-        switch (modeStr) {
-            case DENY: return Access.DENY;
-            case ALLOW:
-            default: return Access.ALLOW;
-        }
+        return defaultAccess;
+    }
+
+    /** Deny only when the filtering mode says so; Allow otherwise, including when nothing is selected */
+    static Access toDefaultAccess(@Nullable String mode) {
+        return DENY.equals(mode) ? Access.DENY : Access.ALLOW;
     }
 
     /** First match among active lists, in tab order. Thread-safe, cached. */
@@ -630,8 +641,7 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
             isRuleMatched = true;
         } else {
             isRuleMatched = false;
-            boolean isDirectIpAccessAllowed = checkNotNull(allowDirectIpAccessCheckBox).selectedProperty().get();
-            if (!isDirectIpAccessAllowed && IpAddressUtil.isIPAddress(dstHost)) {
+            if (!directIpAccessAllowed && IpAddressUtil.isIPAddress(dstHost)) {
                 isDirectIpBlock = true;
                 checkResult = Access.DENY;
             } else if (direction != null && directionDefaultEnabled) {

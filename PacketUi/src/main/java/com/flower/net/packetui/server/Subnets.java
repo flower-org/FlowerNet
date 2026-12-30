@@ -31,9 +31,20 @@ public final class Subnets {
             .toParams();
 
     private final List<IPAddress> subnets;
+    /** The same subnets as network bytes (4 or 16, host bits zero) and prefix lengths, matched without allocating */
+    private final byte[][] networks;
+    private final int[] prefixLengths;
 
     private Subnets(List<IPAddress> subnets) {
         this.subnets = List.copyOf(subnets);
+        networks = new byte[subnets.size()][];
+        prefixLengths = new int[subnets.size()];
+        for (int i = 0; i < subnets.size(); i++) {
+            IPAddress subnet = subnets.get(i);
+            networks[i] = subnet.getBytes();
+            Integer prefixLength = subnet.getNetworkPrefixLength();
+            prefixLengths[i] = prefixLength == null ? subnet.getBitCount() : prefixLength;
+        }
     }
 
     /**
@@ -62,12 +73,38 @@ public final class Subnets {
         if (address == null || address.isPrefixed()) {
             return false;
         }
-        for (IPAddress subnet : subnets) {
-            if (subnet.contains(address)) {
+        byte[] bytes = address.getBytes();
+        return contains(bytes, 0, bytes.length);
+    }
+
+    /**
+     * Whether the address in {@code buffer} at {@code offset} is in any of the subnets: {@code length} 4 for IPv4,
+     * 16 for IPv6 (anything else matches nothing). An IPv4 address never matches an IPv6 subnet or vice versa, as in
+     * {@link #contains(String)}. Reads the bytes in place, so it's cheap enough for every packet.
+     */
+    public boolean contains(byte[] buffer, int offset, int length) {
+        for (int i = 0; i < networks.length; i++) {
+            byte[] network = networks[i];
+            if (network.length == length && inPrefix(network, prefixLengths[i], buffer, offset)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean inPrefix(byte[] network, int prefixLength, byte[] buffer, int offset) {
+        int fullBytes = prefixLength >>> 3;
+        for (int i = 0; i < fullBytes; i++) {
+            if (network[i] != buffer[offset + i]) {
+                return false;
+            }
+        }
+        int remainingBits = prefixLength & 7;
+        if (remainingBits == 0) {
+            return true;
+        }
+        int mask = (0xFF << (8 - remainingBits)) & 0xFF;
+        return ((network[fullBytes] ^ buffer[offset + fullBytes]) & mask) == 0;
     }
 
     public boolean isEmpty() {

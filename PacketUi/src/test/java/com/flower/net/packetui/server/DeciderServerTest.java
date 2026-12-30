@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -99,7 +100,9 @@ public class DeciderServerTest {
     public void reservedFlagsCloseConnection() throws IOException {
         try (SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX)) {
             ch.connect(UnixDomainSocketAddress.of(socket));
-            var out = new DataOutputStream(Channels.newOutputStream(ch));
+            // Buffered so the request goes out in one write: the server closes the connection as soon as it reads
+            // the flags, and field-by-field writes after that could fail with a broken pipe
+            var out = new DataOutputStream(new BufferedOutputStream(Channels.newOutputStream(ch)));
             var in = new DataInputStream(Channels.newInputStream(ch));
 
             writeRequest(out, 1, 2, 0x02, new byte[]{0x45});

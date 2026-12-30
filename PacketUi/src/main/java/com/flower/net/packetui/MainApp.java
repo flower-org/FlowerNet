@@ -110,7 +110,8 @@ public class MainApp implements ConnectionsTextSetter {
         addTab(tab);
     }
 
+    /** At exit: stops the servers and waits for them, so nothing is left listening */
     public void shutdownServer() {
-        checkNotNull(serverForm).stopServer();
+        checkNotNull(serverForm).shutdown();
     }
 }

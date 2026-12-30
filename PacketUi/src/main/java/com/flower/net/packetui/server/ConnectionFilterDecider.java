@@ -12,6 +12,7 @@ import javax.annotation.Nullable;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -82,9 +83,9 @@ public class ConnectionFilterDecider implements DeciderServer.PacketDecider {
             return false;
         }
 
-        String srcHost = hostFor(info.srcHost(), info.srcPort());
-        String dstHost = hostFor(info.dstHost(), info.dstPort());
-        boolean remoteIsSrc = remoteIsSource(info, srcHost, dstHost, hook);
+        String srcHost = hostFor(info.srcHost(), packet, PacketInfo.srcAddressOffset(packet), info.srcPort());
+        String dstHost = hostFor(info.dstHost(), packet, PacketInfo.dstAddressOffset(packet), info.dstPort());
+        boolean remoteIsSrc = remoteIsSource(info, packet, srcHost, dstHost, hook);
         String remoteHost = remoteIsSrc ? srcHost : dstHost;
         int remotePort = remoteIsSrc ? info.srcPort() : info.dstPort();
         InetSocketAddress local = remoteIsSrc
@@ -106,16 +107,19 @@ public class ConnectionFilterDecider implements DeciderServer.PacketDecider {
      * The host name our DNS server resolved to {@code ip}, or {@code ip} itself if there's none.
      * An IP can have several names (CNAMEs, shared CDN IPs); they're tried most recently resolved first, greedily:
      * the first name a host+port rule matches, else the first name any rule matches, else the most recent name.
+     * @param ip the address as text
+     * @param packet the packet, holding the same address at {@code addressOffset}
      */
-    String hostFor(String ip, int port) {
+    String hostFor(String ip, byte[] packet, int addressOffset, int port) {
         ResolvedHosts hosts = resolvedHosts;
         if (hosts == null) {
             return ip;
         }
         List<String> names;
         try {
-            // An IP literal: parsed, never looked up
-            names = hosts.hostsFor(InetAddress.getByName(ip));
+            // From the packet's bytes: neither parsed nor looked up
+            names = hosts.hostsFor(InetAddress.getByAddress(Arrays.copyOfRange(packet, addressOffset,
+                    addressOffset + PacketInfo.addressLength(packet))));
         } catch (UnknownHostException e) {
             return ip;
         }
@@ -142,15 +146,17 @@ public class ConnectionFilterDecider implements DeciderServer.PacketDecider {
      * @param srcHost the source as checked against rules: its resolved host name, or the IP if there's none
      * @param dstHost the destination as checked against rules, likewise
      */
-    boolean remoteIsSource(PacketInfo info, String srcHost, String dstHost, int hook) {
+    boolean remoteIsSource(PacketInfo info, byte[] packet, String srcHost, String dstHost, int hook) {
         boolean srcIsServer = isKnownServerFromRules(srcHost, info.srcPort());
         boolean dstIsServer = isKnownServerFromRules(dstHost, info.dstPort());
         if (srcIsServer != dstIsServer) {
             return srcIsServer;
         }
         Subnets subnets = internalSubnets;
-        boolean srcInternal = subnets.contains(info.srcHost());
-        boolean dstInternal = subnets.contains(info.dstHost());
+        // Read from the packet: srcHost and dstHost would have to be parsed back
+        int addressLength = PacketInfo.addressLength(packet);
+        boolean srcInternal = subnets.contains(packet, PacketInfo.srcAddressOffset(packet), addressLength);
+        boolean dstInternal = subnets.contains(packet, PacketInfo.dstAddressOffset(packet), addressLength);
         if (srcInternal != dstInternal) {
             return !srcInternal;
         }

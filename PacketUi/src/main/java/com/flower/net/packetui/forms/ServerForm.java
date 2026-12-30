@@ -3,12 +3,12 @@ package com.flower.net.packetui.forms;
 import com.flower.fxutils.Refreshable;
 import com.flower.net.conntrack.ConnectionFilter;
 import com.flower.net.conntrack.ConnectionListener;
-import com.flower.net.dns.DnsServer;
 import com.flower.net.packetui.MainApp;
 import com.flower.net.packetui.server.ConnectionFilterDecider;
-import com.flower.net.packetui.server.DeciderServer;
 import com.flower.net.packetui.server.DnsUpstreamSettings;
+import com.flower.net.packetui.server.ServerLifecycle;
 import com.flower.net.packetui.server.Subnets;
+import javafx.application.Platform;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.control.Alert;
@@ -26,9 +26,9 @@ import org.slf4j.LoggerFactory;
 import javax.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 import java.util.prefs.Preferences;
 
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -37,12 +37,15 @@ public class ServerForm extends AnchorPane implements Refreshable {
     private static final Logger LOGGER = LoggerFactory.getLogger(ServerForm.class);
     static final String INTERNAL_SUBNETS_PREF = "packetUiInternalSubnetsPref";
 
-    final ReentrantLock startLock;
+    enum State { STOPPED, STARTING, STARTED, STOPPING }
+
     final MainApp mainApp;
     final ConnectionFilterDecider decider;
-    final DeciderServer server;
-    @Nullable DnsServer dnsServer;
-    boolean isStarted;
+    final ServerLifecycle lifecycle;
+    /** UI thread only */
+    State state = State.STOPPED;
+    /** Longer than Netty's graceful shutdown, which normally ends after its 2 s quiet period */
+    static final long SHUTDOWN_TIMEOUT_SECONDS = 30;
 
     // TODO: make configurable
     static final int DNS_PORT = 5300;
@@ -69,8 +72,6 @@ public class ServerForm extends AnchorPane implements Refreshable {
 
     public ServerForm(MainApp mainApp) {
         this.mainApp = mainApp;
-        startLock = new ReentrantLock();
-        isStarted = false;
 
         FXMLLoader fxmlLoader = new FXMLLoader(getClass().getResource("ServerForm.fxml"));
         fxmlLoader.setRoot(this);
@@ -83,7 +84,7 @@ public class ServerForm extends AnchorPane implements Refreshable {
         }
 
         decider = new ConnectionFilterDecider();
-        server = new DeciderServer(decider);
+        lifecycle = new ServerLifecycle(decider, ServerLifecycle.DNS_SERVER, DNS_PORT);
         loadInternalSubnets();
         loadDnsSettings();
 
@@ -99,80 +100,67 @@ public class ServerForm extends AnchorPane implements Refreshable {
         // server.addConnectionListener(connectionListener);
     }
 
+    /** Starts the servers in the background; the form shows the outcome when they're up or have failed. */
     public void startServer() {
-        try {
-            startLock.lock();
-            if (!isStarted) {
-                // Checked before anything starts, so a mistake here leaves nothing half running
-                DnsUpstreamSettings.Upstream dnsUpstream;
-                try {
-                    dnsUpstream = dnsSettings().validate();
-                } catch (IllegalArgumentException e) {
-                    mainApp.setStatusText("Server failed to start");
-                    new Alert(Alert.AlertType.ERROR, "Invalid DNS settings:\n" + e.getMessage(),
-                            ButtonType.OK).showAndWait();
-                    return;
-                }
-                String socketPathStr = checkNotNull(socketPathTextField).getText().trim();
-                Path socketPath;
-                try {
-                    if (socketPathStr.isEmpty()) {
-                        throw new InvalidPathException(socketPathStr, "Socket path is empty");
-                    }
-                    socketPath = Path.of(socketPathStr);
-                    server.start(socketPath);
-                } catch (IOException | InvalidPathException | UnsupportedOperationException e) {
-                    mainApp.setStatusText("Server failed to start");
-                    new Alert(Alert.AlertType.ERROR, "Failed to start server on " + socketPathStr + ":\n" + e,
-                            ButtonType.OK).showAndWait();
-                    return;
-                }
-                try {
-                    DnsServer dns = DnsUpstreamSettings.start(dnsUpstream, DNS_PORT, true);
-                    dnsServer = dns;
-                    decider.setResolvedHosts(dns.resolvedHosts());
-                } catch (Exception e) {
-                    server.stop();
-                    mainApp.setStatusText("Server failed to start");
-                    new Alert(Alert.AlertType.ERROR, "Failed to start DNS server on port " + DNS_PORT
-                            + (dnsUpstream == null ? "" : " with upstream " + dnsUpstream) + ":\n" + e,
-                            ButtonType.OK).showAndWait();
-                    return;
-                }
-                mainApp.setStatusText("Server started on " + socketPath + ", DNS on 127.0.0.1 and ::1 port " + DNS_PORT
-                        + (dnsUpstream == null ? "" : ", upstream " + dnsUpstream));
-                isStarted = true;
-            }
-            checkNotNull(socketPathTextField).setDisable(true);
-            updateDnsControls();
-            checkNotNull(startButton).setDisable(true);
-            checkNotNull(stopButton).setDisable(false);
-        } finally {
-            startLock.unlock();
+        if (state != State.STOPPED) {
+            return; // a double click, or Enter while an operation is running
+        }
+        String socketPathText = checkNotNull(socketPathTextField).getText().trim();
+        DnsUpstreamSettings dnsSettings = dnsSettings();
+        setState(State.STARTING);
+        mainApp.setStatusText("Starting server...");
+        // Every outcome is handled here; nothing waits on the returned future
+        CompletableFuture<?> unused = lifecycle.start(socketPathText, dnsSettings)
+                .whenComplete((started, error) -> Platform.runLater(() -> startFinished(started, error)));
+    }
+
+    void startFinished(@Nullable ServerLifecycle.Started started, @Nullable Throwable error) {
+        if (started != null) {
+            setState(State.STARTED);
+            mainApp.setStatusText("Server started on " + started.socketPath() + ", DNS on 127.0.0.1 and ::1 port "
+                    + started.dnsPort() + (started.dnsUpstream() == null ? "" : ", upstream " + started.dnsUpstream()));
+            return;
+        }
+        setState(State.STOPPED);
+        mainApp.setStatusText("Server failed to start");
+        Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
+        String message = cause instanceof ServerLifecycle.StartFailedException
+                ? cause.getMessage()
+                : "Failed to start server:\n" + cause;
+        if (!(cause instanceof ServerLifecycle.StartFailedException)) {
+            LOGGER.error("Failed to start server", cause);
+        }
+        new Alert(Alert.AlertType.ERROR, message, ButtonType.OK).showAndWait();
+    }
+
+    /** Stops the servers in the background; the form shows when they have stopped. */
+    public void stopServer() {
+        if (state != State.STARTED) {
+            return;
+        }
+        setState(State.STOPPING);
+        mainApp.setStatusText("Stopping server...");
+        CompletableFuture<?> unused = lifecycle.stop().whenComplete((result, error) -> Platform.runLater(() -> {
+            setState(State.STOPPED);
+            mainApp.setStatusText("Server not running");
+        }));
+    }
+
+    /** At exit: stops whatever is running, or still starting, and waits for it. */
+    public void shutdown() {
+        if (!lifecycle.stopAndWait(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            LOGGER.warn("Servers didn't stop within {} s", SHUTDOWN_TIMEOUT_SECONDS);
         }
     }
 
-    public void stopServer() {
-        try {
-            startLock.lock();
-            if (isStarted) {
-                server.stop();
-                decider.setResolvedHosts(null);
-                DnsServer dns = dnsServer;
-                dnsServer = null;
-                if (dns != null) {
-                    dns.close();
-                }
-                mainApp.setStatusText("Server not running");
-                isStarted = false;
-            }
-            checkNotNull(socketPathTextField).setDisable(false);
-            updateDnsControls();
-            checkNotNull(startButton).setDisable(false);
-            checkNotNull(stopButton).setDisable(true);
-        } finally {
-            startLock.unlock();
-        }
+    /** UI thread. Only a stopped server can be started or reconfigured, and only a started one stopped. */
+    void setState(State state) {
+        this.state = state;
+        boolean stopped = state == State.STOPPED;
+        checkNotNull(socketPathTextField).setDisable(!stopped);
+        checkNotNull(startButton).setDisable(!stopped);
+        checkNotNull(stopButton).setDisable(state != State.STARTED);
+        updateDnsControls();
     }
 
     void loadDnsSettings() {
@@ -211,6 +199,7 @@ public class ServerForm extends AnchorPane implements Refreshable {
 
     /** The upstream can't change under a running server; the certificate only matters for custom DNS over TLS. */
     void updateDnsControls() {
+        boolean isStarted = state != State.STOPPED;
         boolean custom = checkNotNull(customDnsCheckBox).isSelected();
         boolean noCertificate = isStarted || !custom
                 || checkNotNull(dnsProtocolComboBox).getValue() != DnsUpstreamSettings.Protocol.TLS;

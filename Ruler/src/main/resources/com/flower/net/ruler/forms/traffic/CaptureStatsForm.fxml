@@ -3,6 +3,7 @@
 <?import javafx.scene.control.Button?>
 <?import javafx.scene.control.CheckBox?>
 <?import javafx.scene.control.CheckMenuItem?>
+<?import javafx.scene.control.Label?>
 <?import javafx.scene.control.MenuButton?>
 <?import javafx.scene.control.Separator?>
 <?import javafx.scene.control.SplitPane?>
@@ -42,6 +43,8 @@
                             <CheckMenuItem fx:id="unmatchedProhibitedMenuItem" mnemonicParsing="false" onAction="#captureFilterChange" selected="true" text="Unmatched/Prohibited" />
                           </items>
                         </MenuButton>
+                        <!-- Hidden but still laid out, so showing it moves nothing -->
+                        <Label fx:id="pausedLabel" mnemonicParsing="false" text="&#x23F8; Paused" visible="false" style="-fx-opacity: 0.65; -fx-padding: 0 0 0 8;" />
                         </items>
                     </ToolBar>
                 </children>

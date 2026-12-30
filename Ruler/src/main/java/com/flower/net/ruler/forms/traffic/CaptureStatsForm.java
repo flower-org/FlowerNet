@@ -4,25 +4,29 @@ import com.flower.net.conntrack.ConnectionFilter;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.SortedList;
+import javafx.event.EventTarget;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.control.CheckBox;
+import javafx.scene.Node;
 import javafx.scene.control.CheckMenuItem;
+import javafx.scene.control.Label;
 import javafx.scene.control.MenuButton;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
+import javafx.scene.control.skin.TableHeaderRow;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.AnchorPane;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.prefs.Preferences;
 
@@ -40,11 +44,19 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
     @Nullable @FXML CheckBox captureRequestsCheckBox;
     @Nullable @FXML TableView<CaptureStatsEntry> capturedRequestsTable;
     @Nullable @FXML TableColumn<CaptureStatsEntry, Number> lastAccessColumn;
-    /** Entries in creation order. Changes to an entry's values don't move it in the table: see resort() */
+    /**
+     * Shown entries in creation order. Changes to an entry's values don't move it in the table: see resort().
+     * While the table is frozen these stay as they are, and statistics count on in {@link #model}.
+     */
     final ObservableList<CaptureStatsEntry> capturedRequests = FXCollections.observableArrayList();
     /** The table's view of the entries, in the sort order the user picked */
     final SortedList<CaptureStatsEntry> sortedEntries = new SortedList<>(capturedRequests);
-    final Map<EntryKey, CaptureStatsEntry> entriesByKey = new HashMap<>();
+    /** Counts requests into the shown entries, or into private copies while the table is frozen */
+    final CaptureStatsModel model = new CaptureStatsModel(capturedRequests);
+    /** Freezes the table while the user clicks in it, so rows don't move under the mouse */
+    final ClickFreeze clickFreeze = new ClickFreeze(this::freezeTable, this::resumeTable);
+    /** Shown only while the table is frozen; always takes its space, so nothing shifts */
+    @Nullable @FXML Label pausedLabel;
     /** Requests from connection threads waiting for the UI thread */
     final UiBatcher<CapturedRequest> pendingCaptures = new UiBatcher<>(this::addCaptures);
     @Nullable @FXML MenuButton captureFilterMenuButton;
@@ -79,6 +91,12 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
             return true;
         });
         AccessRowStyle.installObservable(table, CaptureStatsEntry::accessProperty);
+        // A filter, so the table freezes before the press selects anything; the header (sorting) doesn't count
+        table.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            if (event.getButton() == MouseButton.PRIMARY && isInTableBody(event.getTarget(), table)) {
+                clickFreeze.press();
+            }
+        });
         // Most recently accessed first (sortType is DESCENDING in FXML)
         table.getSortOrder().add(checkNotNull(lastAccessColumn));
 
@@ -150,18 +168,60 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
         return new CaptureFilter(matchedAllowed, matchedProhibited, unmatchedAllowed, unmatchedProhibited);
     }
 
+    /** Removes every entry, and ends a freeze: there's nothing left to hold still */
     public void clearCapturedData() {
-        capturedRequests.clear();
-        entriesByKey.clear();
+        model.clear();
+        clickFreeze.resumeNow();
     }
 
-    /** Removes the selected entry; it reappears (counting from 1) only if the host:port is accessed again */
+    /**
+     * Removes the selected entry right away, even while frozen; it reappears (counting from 1) only if the host:port
+     * is accessed again
+     */
     public void removeSelectedEntry() {
         CaptureStatsEntry entry = checkNotNull(capturedRequestsTable).getSelectionModel().getSelectedItem();
         if (entry != null) {
-            capturedRequests.remove(entry);
-            entriesByKey.remove(new EntryKey(entry.getHost(), entry.getPort()));
+            model.remove(entry);
         }
+    }
+
+    /** Whether a press on {@code target} is in the table's rows area (rows, empty space, scroll bars), not its header */
+    static boolean isInTableBody(@Nullable EventTarget target, TableView<?> table) {
+        for (Node node = target instanceof Node n ? n : null; node != null; node = node.getParent()) {
+            if (node instanceof TableHeaderRow) {
+                return false;
+            }
+            if (node == table) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The first press: the shown rows stop changing */
+    void freezeTable() {
+        model.freeze();
+        checkNotNull(pausedLabel).setVisible(true);
+    }
+
+    /**
+     * No press for {@link ClickFreeze#FREEZE_MILLIS}, or an explicit action: everything that happened since the freeze
+     * reaches the table at once. The selected entry stays selected if it's still there.
+     */
+    void resumeTable() {
+        TableView<CaptureStatsEntry> table = checkNotNull(capturedRequestsTable);
+        CaptureStatsEntry selected = table.getSelectionModel().getSelectedItem();
+        if (model.resume()) {
+            resort();
+        }
+        if (selected != null && table.getSelectionModel().getSelectedItem() != selected) {
+            if (capturedRequests.contains(selected)) {
+                table.getSelectionModel().select(selected);
+            } else {
+                table.getSelectionModel().clearSelection();
+            }
+        }
+        checkNotNull(pausedLabel).setVisible(false);
     }
 
     /** Thread-safe. Callers may check this before building a CapturedRequest. */
@@ -197,7 +257,7 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
                 matched.add(capturedRequest);
             }
         }
-        if (CaptureStatsBatch.apply(matched, capturedRequests, entriesByKey, getMaxRequests())) {
+        if (model.add(matched, getMaxRequests())) {
             resort();
         }
     }
@@ -236,30 +296,30 @@ public class CaptureStatsForm extends AnchorPane implements CaptureForm {
         }
     }
 
+    /** An explicit change: ends a freeze, so the table shows exactly what the new filter lets through */
     public void captureFilterChange() {
+        clickFreeze.resumeNow();
         checkNotNull(captureFilterMenuButton).textProperty().set(getCaptureFilter().toString());
         removeFilteredOutEntries();
     }
 
+    /**
+     * Rules changed, by the user or by auto-add. While frozen, only the counted copies are re-evaluated; the shown
+     * results catch up when the table resumes.
+     */
     @Override
     public void rulesChanged(RuleEvaluator evaluator) {
-        for (CaptureStatsEntry entry : capturedRequests) {
-            entry.reevaluate(evaluator.evaluate(entry.getHost(), entry.getPort(), entry.getLastDirection()));
-        }
+        boolean live = model.reevaluate(evaluator);
         removeFilteredOutEntries();
-        // The filter result column may be the sort column
-        resort();
+        if (live) {
+            // The filter result column may be the sort column
+            resort();
+        }
     }
 
     /** Removes entries whose current result no longer passes the capture filter */
     void removeFilteredOutEntries() {
         CaptureFilter captureFilter = getCaptureFilter();
-        capturedRequests.removeIf(entry -> {
-            boolean filteredOut = !captureFilter.matchCapturedRecord(entry.getAccess(), entry.isRuleMatched());
-            if (filteredOut) {
-                entriesByKey.remove(new EntryKey(entry.getHost(), entry.getPort()));
-            }
-            return filteredOut;
-        });
+        model.removeIf(entry -> !captureFilter.matchCapturedRecord(entry.getAccess(), entry.isRuleMatched()));
     }
 }

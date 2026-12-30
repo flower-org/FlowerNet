@@ -76,6 +76,32 @@ public class CaptureStatsEntry {
         }
     }
 
+    /** A separate entry for the same host:port with the same values */
+    CaptureStatsEntry copy() {
+        CaptureStatsEntry copy = new CaptureStatsEntry(host, port);
+        copy.copyValuesFrom(this);
+        return copy;
+    }
+
+    /**
+     * Takes all values from {@code other}, an entry for the same host:port. Each property changes at most once, and
+     * only if its value differs.
+     */
+    void copyValuesFrom(CaptureStatsEntry other) {
+        count.set(other.count.get());
+        lastAccess.set(other.lastAccess.get());
+        filterResult.set(other.filterResult.get());
+        from.set(other.from.get());
+        if (!directionsSeen.equals(other.directionsSeen)) {
+            directionsSeen.clear();
+            directionsSeen.addAll(other.directionsSeen);
+        }
+        directions.set(other.directions.get());
+        lastDirection = other.lastDirection;
+        access.set(other.access.get());
+        isRuleMatched = other.isRuleMatched;
+    }
+
     /** Replaces the result with what the current rules give; count, last access and source stay */
     void reevaluate(CheckResult check) {
         setResult(check.checkResult, check.isRuleMatched, check.isDirectIpBlock, check.isDirectionDefault);

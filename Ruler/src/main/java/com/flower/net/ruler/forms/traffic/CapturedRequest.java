@@ -28,6 +28,14 @@ public class CapturedRequest {
     public CapturedRequest(String host, Integer port, Access access, boolean isRuleMatched, Protocol protocol,
                            boolean isDirectIpBlock, boolean isDirectionDefault, @Nullable String fromHost,
                            @Nullable Integer fromPort, @Nullable TrafficDirection direction) {
+        this(host, port, access, isRuleMatched, protocol, isDirectIpBlock, isDirectionDefault, fromHost, fromPort,
+                direction, System.currentTimeMillis());
+    }
+
+    /** With an explicit creation time, e.g. for tests */
+    CapturedRequest(String host, Integer port, Access access, boolean isRuleMatched, Protocol protocol,
+                    boolean isDirectIpBlock, boolean isDirectionDefault, @Nullable String fromHost,
+                    @Nullable Integer fromPort, @Nullable TrafficDirection direction, long creationTimestamp) {
         this.host = host;
         this.port = port;
         this.access = access;
@@ -35,7 +43,7 @@ public class CapturedRequest {
         this.isRuleMatched = isRuleMatched;
         this.isDirectIpBlock = isDirectIpBlock;
         this.isDirectionDefault = isDirectionDefault;
-        this.creationTimestamp = System.currentTimeMillis();
+        this.creationTimestamp = creationTimestamp;
         this.fromHost = fromHost;
         this.fromPort = fromPort;
         this.direction = direction;

@@ -132,6 +132,31 @@ test {
     useJUnitPlatform()
 }
 
+// Performance benchmark of the packet decision and JavaFX paths (see benchmark/README.md). Not part of `test`
+// and not shipped. Run: gradle :PacketUi:benchmark [-PbenchArgs="--repeat 1 --scenarios off-sustained"]
+sourceSets {
+    benchmark {
+        compileClasspath += sourceSets.main.output + configurations.runtimeClasspath
+        runtimeClasspath += output + compileClasspath
+    }
+}
+// The errorprone setup below turns NullAway on for this source set too, so it needs the same processors
+configurations {
+    benchmarkAnnotationProcessor.extendsFrom annotationProcessor
+}
+
+tasks.register('benchmark', JavaExec) {
+    group = 'verification'
+    description = 'Runs the PacketUi performance benchmark (benchmark/README.md)'
+    dependsOn 'benchmarkClasses'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'com.flower.net.packetui.bench.PacketUiBenchmark'
+    workingDir = projectDir
+    args = (project.findProperty('benchArgs') ?: '').toString().split(/\s+/).findAll { !it.isEmpty() }
+    // Every scenario runs in a JVM of its own; this one only drives them
+    maxHeapSize = '256m'
+}
+
 // build jar:
 // ./gradlew jar -Dorg.gradle.java.home=/Users/john/Library/Java/JavaVirtualMachines/temurin-17.0.5/Contents/Home
 jar {

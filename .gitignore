@@ -22,3 +22,7 @@ gradle*
 generated
 *.log
 socks5s_server.key
+
+# PacketUi benchmark runs (keep aggregate reports)
+/PacketUi/benchmark/baseline-19091ce/runs/
+/PacketUi/benchmark/phase2-19091ce/runs/

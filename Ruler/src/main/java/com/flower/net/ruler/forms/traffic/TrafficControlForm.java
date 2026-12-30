@@ -46,6 +46,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.prefs.Preferences;
@@ -88,6 +89,11 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
     final AtomicLong totalConnections;
     final AtomicLong allowedConnections;
     final AtomicLong prohibitedConnections;
+    /**
+     * Set while a counters label update is queued. Cleared before the update reads the counters: a packet counted
+     * after that queues another update, and one that saw it set was counted before, so the label never misses a count.
+     */
+    final AtomicBoolean connectionStatsUpdateQueued = new AtomicBoolean();
     final ConnectionsTextSetter mainForm;
     /** The app's own node, so apps sharing a machine (e.g. SocksUi and PacketUi) don't overwrite each other's settings */
     final Preferences preferences;
@@ -654,7 +660,13 @@ public class TrafficControlForm extends AnchorPane implements Refreshable, Conne
                 prohibitedConnections.incrementAndGet();
             }
 
-            Platform.runLater(this::updateConnectionStats);
+            // One queued label update covers any number of packets: it reads the counters when it runs
+            if (connectionStatsUpdateQueued.compareAndSet(false, true)) {
+                Platform.runLater(() -> {
+                    connectionStatsUpdateQueued.set(false);
+                    updateConnectionStats();
+                });
+            }
         }
 
         return check.checkResult;

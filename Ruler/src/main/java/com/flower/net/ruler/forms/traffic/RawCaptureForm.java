@@ -1,7 +1,6 @@
 package com.flower.net.ruler.forms.traffic;
 
 import com.flower.net.conntrack.ConnectionFilter;
-import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.fxml.FXML;
@@ -16,6 +15,8 @@ import javafx.scene.layout.AnchorPane;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.prefs.Preferences;
 
@@ -29,6 +30,8 @@ public class RawCaptureForm extends AnchorPane implements CaptureForm {
     @Nullable @FXML CheckBox captureRequestsCheckBox;
     @Nullable @FXML TableView<CapturedRequest> capturedRequestsTable;
     final ObservableList<CapturedRequest> capturedRequests;
+    /** Requests from connection threads waiting for the UI thread */
+    final UiBatcher<CapturedRequest> pendingCaptures = new UiBatcher<>(this::addCaptures);
     @Nullable @FXML MenuButton captureFilterMenuButton;
     @Nullable @FXML CheckMenuItem matchedAllowedMenuItem;
     @Nullable @FXML CheckMenuItem matchedProhibitedMenuItem;
@@ -131,21 +134,40 @@ public class RawCaptureForm extends AnchorPane implements CaptureForm {
     /**
      * Thread-safe: may be called from connection threads. Shows the request if capture is on and the filter matches.
      * The caller decides what is worth capturing (e.g. skips re-checks of existing connections, where from == null).
+     * Requests reach the table in batches, at most one UI task at a time.
      */
     @Override
     public void addCapture(CapturedRequest capturedRequest) {
         if (!captureEnabled) {
             return;
         }
-        Platform.runLater(() -> {
-            // Re-checked: capture may have been turned off while this was queued
-            if (captureEnabled
-                    && getCaptureFilter().matchCapturedRecord(capturedRequest.getAccess(), capturedRequest.isRuleMatched())) {
-                capturedRequests.add(capturedRequest);
-                trimToMaxRequests();
-                checkNotNull(capturedRequestsTable).refresh();
+        pendingCaptures.add(capturedRequest);
+    }
+
+    /** UI thread. Same result as adding the requests one at a time, in order. */
+    void addCaptures(List<CapturedRequest> batch) {
+        // Re-checked: capture may have been turned off while these were queued
+        if (!captureEnabled) {
+            return;
+        }
+        CaptureFilter captureFilter = getCaptureFilter();
+        List<CapturedRequest> matched = new ArrayList<>(batch.size());
+        for (CapturedRequest capturedRequest : batch) {
+            if (captureFilter.matchCapturedRecord(capturedRequest.getAccess(), capturedRequest.isRuleMatched())) {
+                matched.add(capturedRequest);
             }
-        });
+        }
+        if (matched.isEmpty()) {
+            return;
+        }
+        // Only the newest maxRequests can outlast the trim
+        int maxRequests = getMaxRequests();
+        List<CapturedRequest> kept = matched.size() > maxRequests
+                ? matched.subList(matched.size() - maxRequests, matched.size())
+                : matched;
+        capturedRequests.addAll(kept);
+        trimToMaxRequests();
+        checkNotNull(capturedRequestsTable).refresh();
     }
 
     /** Falls back to the default if the field is empty or out of int range (it only accepts digits) */

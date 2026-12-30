@@ -11,6 +11,7 @@ import javafx.beans.property.ReadOnlyStringWrapper;
 
 import javax.annotation.Nullable;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.stream.Collectors;
 
 /** Captured requests aggregated by destination host:port. UI thread only. */
@@ -37,17 +38,41 @@ public class CaptureStatsEntry {
 
     /** Counts the request; last access, filter result and source follow the most recent request */
     void record(CapturedRequest request) {
-        count.set(count.get() + 1);
-        TrafficDirection direction = request.getTrafficDirection();
-        if (direction != null && directionsSeen.add(direction)) {
+        recordAll(List.of(request));
+    }
+
+    /**
+     * Same result as recording the requests one by one in order, but each property changes at most once, so a sorted
+     * table re-sorts once per batch instead of once per request. The most recent request is the last one whose
+     * timestamp is not older than any before it.
+     */
+    void recordAll(List<CapturedRequest> requests) {
+        if (requests.isEmpty()) {
+            return;
+        }
+        boolean directionAdded = false;
+        @Nullable CapturedRequest latest = null;
+        long latestTimestamp = lastAccess.get();
+        for (CapturedRequest request : requests) {
+            TrafficDirection direction = request.getTrafficDirection();
+            if (direction != null && directionsSeen.add(direction)) {
+                directionAdded = true;
+            }
+            if (request.getCreationTimestamp() >= latestTimestamp) {
+                latestTimestamp = request.getCreationTimestamp();
+                latest = request;
+            }
+        }
+
+        count.set(count.get() + requests.size());
+        if (directionAdded) {
             directions.set(directionsSeen.stream().map(Enum::name).collect(Collectors.joining(", ")));
         }
-        long timestamp = request.getCreationTimestamp();
-        if (timestamp >= lastAccess.get()) {
-            lastAccess.set(timestamp);
-            setResult(request.getAccess(), request.isRuleMatched(), request.isDirectIpBlock(), request.isDirectionDefault());
-            from.set(request.getFrom());
-            lastDirection = direction;
+        if (latest != null) {
+            lastAccess.set(latestTimestamp);
+            setResult(latest.getAccess(), latest.isRuleMatched(), latest.isDirectIpBlock(), latest.isDirectionDefault());
+            from.set(latest.getFrom());
+            lastDirection = latest.getTrafficDirection();
         }
     }
 

@@ -21,52 +21,34 @@ docker run -d \
     docker.io/johnamirov83/socks5s:cae91e3cb01065506d4c18560729b599a6e014d3
 ```
 
-6. Fix SSH works but TCP 8443 appears filtered
+6. Allow public IPv4 access to TCP 8443
 
-On the affected droplet, Docker published TCP 8443 and the application was
-listening inside the container. SSH reached the host directly. Docker forwarded
-incoming IPv4 traffic to `172.17.0.2:8443`, where the forwarding rules applied.
-The [DOCKER-USER chain](https://docs.docker.com/engine/network/firewall-iptables/)
-checked an empty `ufw-user-forward` chain, then sent new connections to
-`ufw-docker-logging-deny`. The port mapping and DROP counters each recorded
-eight packets. Docker’s accept rule recorded zero.
-
-### Confirm the cause
-
-Run these commands as root on the droplet. Compare the packet counters
-before and after a connection attempt from an intended client.
+This rule allows connections from any IPv4 address. Confirm that the proxy
+requires authentication. As root on the droplet, check where Docker forwards TCP 8443.
 
 ```sh
-docker ps --filter publish=8443
-ss -lntp 'sport = :8443'
-iptables -t nat -nvL DOCKER
-iptables -nvL DOCKER-USER
-iptables -nvL ufw-user-forward
-iptables -nvL ufw-docker-logging-deny
+iptables -t nat -S DOCKER | grep -F -- '-p tcp' | grep -F -- '--dport 8443'
 ```
 
-The DROP counter covers multiple ports. Check that it increases alongside
-the mapping for 8443. If the mapping counter stays unchanged, check the
-DigitalOcean Cloud Firewall and the client’s network first.
+Look for `--to-destination 172.17.0.2:8443`. If the IP differs, replace
+`172.17.0.2` in the UFW rule with the displayed IP. If there is no match
+or the destination port differs, verify the Docker port mapping before proceeding.
 
-### Allow an intended client
-
-For this UFW configuration, use a forwarding rule. A plain `ufw allow 8443/tcp`
-applies to host input. Use the current container address from the NAT rule
-and replace the example source with the client’s public IPv4 address or CIDR.
+Apply the forwarding rule as root.
 
 ```sh
-ufw route allow proto tcp from 203.0.113.10 to 172.17.0.2 port 8443
-ufw status numbered
+ufw route allow proto tcp from any to 172.17.0.2 port 8443
+ufw status verbose
 ```
 
-Use `from any` only if the proxy is intended for public access and access
-controls are in place. This fix was proposed during diagnosis and has not
-been tested on the droplet. After applying it, retry from the allowed client.
+The rule was proposed during diagnosis and has not been tested on the droplet.
+After applying it, retry the connection from an external client.
 If the container is recreated, check its address and remove any stale rule
 before allowing the new address.
 
 
+7. Optionally - remove droplet-agent to disable web console
+sudo apt remove droplet-agent
 
 P.S. to see startup script:
 cat /var/lib/cloud/data/user-data.txt
